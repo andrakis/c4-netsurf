@@ -15,7 +15,16 @@
 #include <string.h>
 
 #include <dom/dom.h>
+#ifdef SVGTINY_USE_HUBBUB
+/* C4IX's port: no XML parser (expat, libxml2) there, so the document is
+ * read by hubbub, NetSurf's HTML parser, through libdom's binding. HTML's
+ * rules for foreign content give an <svg> its SVG namespace and SVG's
+ * element and attribute names; the <svg> is inside <html><body>, so it is
+ * looked for (svgtiny_find_svg) rather than taken as the root. */
+#include <dom/bindings/hubbub/parser.h>
+#else
 #include <dom/bindings/xml/xmlparser.h>
+#endif
 
 #include "svgtiny.h"
 #include "svgtiny_internal.h"
@@ -602,6 +611,63 @@ static void ignore_msg(uint32_t severity, void *ctx, const char *msg, ...)
 	UNUSED(msg);
 }
 
+#ifdef SVGTINY_USE_HUBBUB
+/* BUFFER parsed by hubbub into a new *DOCUMENT */
+static svgtiny_code svgtiny_parse_document(const char *buffer, size_t size,
+		dom_document **document)
+{
+	dom_hubbub_parser_params params;
+	dom_hubbub_parser *parser;
+	dom_hubbub_error err;
+
+	params.enc = NULL;
+	params.fix_enc = true;
+	params.enable_script = false;
+	params.script = NULL;
+	params.msg = ignore_msg;
+	params.ctx = NULL;
+	params.daf = NULL;
+	*document = NULL;
+	if (dom_hubbub_parser_create(&params, &parser, document) != DOM_HUBBUB_OK)
+		return svgtiny_LIBDOM_ERROR;
+	err = dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)buffer, size);
+	if (err == DOM_HUBBUB_OK)
+		err = dom_hubbub_parser_completed(parser);
+	/* We're done parsing, drop the parser.
+	 * We now own the document entirely.
+	 */
+	dom_hubbub_parser_destroy(parser);
+	if (err != DOM_HUBBUB_OK) {
+		dom_node_unref(*document);
+		return svgtiny_LIBDOM_ERROR;
+	}
+	return svgtiny_OK;
+}
+
+/* the document's first <svg> element in *SVG, or NULL for none */
+static dom_exception svgtiny_find_svg(dom_document *document, dom_element **svg)
+{
+	dom_nodelist *list;
+	dom_string *name;
+	dom_exception exc;
+	uint32_t n;
+
+	*svg = NULL;
+	exc = dom_string_create((const uint8_t *)"svg", 3, &name);
+	if (exc != DOM_NO_ERR)
+		return exc;
+	exc = dom_document_get_elements_by_tag_name(document, name, &list);
+	dom_string_unref(name);
+	if (exc != DOM_NO_ERR)
+		return exc;
+	exc = dom_nodelist_get_length(list, &n);
+	if (exc == DOM_NO_ERR && n > 0)
+		exc = dom_nodelist_item(list, 0, (dom_node **)svg);
+	dom_nodelist_unref(list);
+	return exc;
+}
+#endif
+
 /**
  * Parse a block of memory into a svgtiny_diagram.
  */
@@ -612,8 +678,10 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 {
 	dom_document *document;
 	dom_exception exc;
+#ifndef SVGTINY_USE_HUBBUB
 	dom_xml_parser *parser;
 	dom_xml_error err;
+#endif
 	dom_element *svg;
 	dom_string *svg_name;
 	lwc_string *svg_name_lwc;
@@ -627,6 +695,14 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 
 	UNUSED(url);
 
+#ifdef SVGTINY_USE_HUBBUB
+	code = svgtiny_parse_document(buffer, size, &document);
+	if (code != svgtiny_OK)
+		return code;
+
+	/* find the <svg> element */
+	exc = svgtiny_find_svg(document, &svg);
+#else
 	parser = dom_xml_parser_create(NULL, NULL,
 				       ignore_msg, NULL, &document);
 
@@ -654,6 +730,7 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 
 	/* find root <svg> element */
 	exc = dom_document_get_document_element(document, &svg);
+#endif
 	if (exc != DOM_NO_ERR) {
 		dom_node_unref(document);
 		return svgtiny_LIBDOM_ERROR;
