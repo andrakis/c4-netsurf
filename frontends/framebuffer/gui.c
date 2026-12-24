@@ -63,6 +63,12 @@ fbtk_widget_t *fbtk;
 
 static bool fb_complete = false;
 
+/* -s FILE: once the page has loaded and is drawn, the screen goes to FILE
+ * as a binary PPM, and NetSurf quits (c4/README.md: what c4's test-netsurf
+ * compares) */
+static const char *fb_shot_file;
+static bool fb_shot_ready;
+
 struct gui_window *input_window = NULL;
 struct gui_window *search_current_window;
 struct gui_window *window_list = NULL;
@@ -470,6 +476,7 @@ framebuffer_pick_default_fename(void *ctx, const char *name, enum nsfb_type_e ty
 {
 	if (type < fetype) {
 		fename = name;
+		fetype = type;
 	}
 }
 
@@ -504,7 +511,7 @@ process_cmdline(int argc, char** argv)
 		feurl = NETSURF_HOMEPAGE;
 	}
 
-	while((opt = getopt_long(argc, argv, "f:b:w:h:",
+	while((opt = getopt_long(argc, argv, "f:b:w:h:s:",
 				 long_options, &option_index)) != -1) {
 		switch (opt) {
 		case 'f':
@@ -523,9 +530,13 @@ process_cmdline(int argc, char** argv)
 			feheight = atoi(optarg);
 			break;
 
+		case 's':
+			fb_shot_file = optarg;
+			break;
+
 		default:
 			fprintf(stderr,
-				"Usage: %s [-f frontend] [-b bpp] [-w width] [-h height] <url>\n",
+				"Usage: %s [-f frontend] [-b bpp] [-w width] [-h height] [-s shot.ppm] <url>\n",
 				argv[0]);
 			return false;
 		}
@@ -611,6 +622,40 @@ static bool nslog_stream_configure(FILE *fptr)
 	return true;
 }
 
+/* the screen as a binary PPM: 32-bit pixels (-b 32) only */
+static void fb_write_shot(const char *path)
+{
+	nsfb_t *nsfb = fbtk_get_nsfb(fbtk);
+	enum nsfb_format_e fmt;
+	uint8_t *ptr;
+	int w, h, linelen, x, y;
+	uint32_t v;
+	FILE *f;
+
+	nsfb_get_geometry(nsfb, &w, &h, &fmt);
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	f = fopen(path, "wb");
+	if (f == NULL) {
+		fprintf(stderr, "can't write %s\n", path);
+		return;
+	}
+	fprintf(f, "P6\n%d %d\n255\n", w, h);
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			uint8_t rgb[3];
+			v = ((uint32_t *)(ptr + y * linelen))[x];
+			if (fmt == NSFB_FMT_XBGR8888 || fmt == NSFB_FMT_ABGR8888) {
+				rgb[0] = v & 0xff; rgb[1] = (v >> 8) & 0xff; rgb[2] = (v >> 16) & 0xff;
+			} else {
+				rgb[0] = (v >> 16) & 0xff; rgb[1] = (v >> 8) & 0xff; rgb[2] = v & 0xff;
+			}
+			fwrite(rgb, 1, 3, f);
+		}
+	}
+	fclose(f);
+	fprintf(stderr, "netsurf: %dx%d shot written to %s\n", w, h, path);
+}
+
 static void framebuffer_run(void)
 {
 	nsfb_event_t event;
@@ -635,6 +680,14 @@ static void framebuffer_run(void)
 		}
 
 		fbtk_redraw(fbtk);
+
+		/* loaded, drawn, and nothing due within a second */
+		if (fb_shot_file != NULL && fb_shot_ready &&
+		    !fbtk_get_redraw_pending(fbtk) &&
+		    (timeout < 0 || timeout > 1000)) {
+			fb_write_shot(fb_shot_file);
+			fb_complete = true;
+		}
 	}
 }
 
@@ -1954,7 +2007,8 @@ gui_window_update_extent(struct gui_window *gw)
 static void
 gui_window_set_status(struct gui_window *g, const char *text)
 {
-	fbtk_set_text(g->status, text);
+	/* a shot (-s) leaves it empty: "Done (0.3s)" is the machine's time */
+	fbtk_set_text(g->status, fb_shot_file != NULL ? "" : text);
 }
 
 static void
@@ -2063,6 +2117,7 @@ gui_window_stop_throbber(struct gui_window *gw)
 {
 	gw->throbber_index = -1;
 	fbtk_set_bitmap(gw->throbber, &throbber0);
+	fb_shot_ready = true;
 
 	fb_update_back_forward(gw);
 
