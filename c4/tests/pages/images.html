@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Images</title>
+<style>
+body { margin: 10px; font-family: sans-serif; }
+.tile { width: 200px; height: 48px; background: url(tile.gif) repeat; border: 1px solid black; }
+img { border: 1px solid #777777; margin: 4px; }
+</style>
+</head>
+<body>
+<p>A GIF, a BMP and an SVG, at their own size and scaled:</p>
+<p>
+<img src="pattern.gif" alt="gif">
+<img src="pattern.bmp" alt="bmp">
+<img src="shapes.svg" alt="svg" width="96" height="64">
+</p>
+<p>
+<img src="pattern.gif" alt="gif" width="96" height="72">
+<img src="pattern.bmp" alt="bmp" width="16" height="16">
+</p>
+<div class="tile"></div>
+<p>An image that is not there: <img src="missing.gif" alt="missing" width="40" height="20"></p>
+</body>
+</html>

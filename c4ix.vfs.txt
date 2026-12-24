@@ -1,0 +1,18 @@
+# NetSurf (ports/netsurf): /bin/netsurf, the web browser, in a window of its
+# own; in the desktop's Go menu, Accessories. Its resources, which it looks
+# for in /usr/share/netsurf: the messages, the style sheets, the pages
+# about:welcome, about:credits and about:licence show
+#@app Accessories|Web Browser (NetSurf)|netsurf|window
+netsurf: c4ix-netsurf.c4r
+#@in /usr/share
+netsurf/:
+	Messages: c4ix-netsurf-Messages
+	default.css: c4ix-netsurf-default.css
+	adblock.css: c4ix-netsurf-adblock.css
+	internal.css: c4ix-netsurf-internal.css
+	quirks.css: c4ix-netsurf-quirks.css
+	welcome.html: c4ix-netsurf-welcome.html
+	credits.html: c4ix-netsurf-credits.html
+	licence.html: c4ix-netsurf-licence.html
+	netsurf.png: c4ix-netsurf-netsurf.png
+	favicon.png: c4ix-netsurf-favicon.png

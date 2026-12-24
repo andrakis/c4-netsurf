@@ -1,0 +1,16 @@
+# The files of this repository that go on C4IX's disks, under /usr/ports/netsurf,
+# for the IDE's Code tab: c4pc loads the whole disk into the PC's memory, and the
+# repository is 2,000 files (the libraries under libs/ most of them). The port's
+# own, and the framebuffer front end's code, which is where C4IX's NetSurf differs.
+COPYING
+README.md
+c4.mk
+c4-images.sh
+c4ix.vfs.txt
+c4/README.md
+c4/tests/test-netsurf.sh
+c4/tests/pages
+libs/libnsfb/src/surface/c4ix.c
+frontends/framebuffer/gui.c
+frontends/framebuffer/framebuffer.c
+frontends/framebuffer/fbtk

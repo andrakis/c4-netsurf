@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Text</title>
+<style>
+body { margin: 8px; font-family: sans-serif; color: #202020; background: #fdfcf6; }
+h1 { color: #003366; border-bottom: 2px solid #003366; }
+h2 { font-size: 120%; color: #663300; }
+.note { background: #fff3c4; border-left: 4px solid #e0a800; padding: 4px 8px; }
+code, pre { font-family: monospace; background: #eeeeee; }
+pre { padding: 6px; border: 1px dashed #999999; }
+small { font-size: 80%; }
+</style>
+</head>
+<body>
+<h1>NetSurf on C4IX</h1>
+<p>This page is drawn by <b>NetSurf</b>, built by <i>c4lc</i>, and by
+<u>gcc</u>; the two pictures must be the same, byte for byte. Here are
+<a href="layout.html">a link</a>, <em>emphasis</em>, <strong>strong
+text</strong>, <code>code</code>, <small>small text</small>,
+<sup>superscript</sup> and <sub>subscript</sub>.</p>
+<h2>A list, and one inside it</h2>
+<ul>
+<li>One</li>
+<li>Two
+<ol><li>Two point one</li><li>Two point two</li></ol></li>
+<li>Three, with a longer line that has to wrap before it reaches the edge of the window, so that the second line starts under the first.</li>
+</ul>
+<p class="note">A note: a background, a border on one side, and padding.</p>
+<pre>
+int main(void)
+{
+    printf("hello, C4IX\n");
+}
+</pre>
+<blockquote>A quotation, indented on both sides.</blockquote>
+<p style="text-align: center">centred</p>
+<p style="text-align: right">to the right</p>
+<p style="text-align: justify">Justified text stretches the spaces of every line but the last, so that each line ends at the right edge, as this one, which is long enough to need two or three lines, shows.</p>
+<p>Entities: &amp; &lt; &gt; &copy; &eacute; &mdash; &frac12;</p>
+</body>
+</html>
