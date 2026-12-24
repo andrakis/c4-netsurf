@@ -3,6 +3,8 @@
 # Common surface code and heap based surface handler
 SURFACE_HANDLER_yes := surface.c ram.c
 
+# c4's build (c4.mk, c4/units.txt) compiles c4ix.c instead of these makefiles
+
 # optional surface handlers
 SURFACE_HANDLER_$(NSFB_SDL_AVAILABLE) += sdl.c
 SURFACE_HANDLER_$(NSFB_XCB_AVAILABLE) += x.c

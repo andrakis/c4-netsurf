@@ -41,6 +41,7 @@ enum nsfb_type_e {
     NSFB_SURFACE_VNC, /**< VNC surface */
     NSFB_SURFACE_LINUX, /**< Linux framebuffer surface */
     NSFB_SURFACE_ABLE, /**< ABLE framebuffer surface */
+    NSFB_SURFACE_C4IX, /**< C4IX desktop window (c4) */
     NSFB_SURFACE_RAM, /**< RAM surface */
     NSFB_SURFACE_COUNT, /**< The number of surface kinds */
 };
