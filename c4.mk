@@ -18,7 +18,7 @@ NS_UNITS  := $(shell awk '{print $$2}' $(NS)/c4/units.txt)
 NS_HDRS   := $(shell find $(NS)/libs $(NS)/content $(NS)/desktop $(NS)/utils $(NS)/include \
                $(NS)/frontends/framebuffer $(NS)/frontends/c4ix $(NS)/c4/gen -name '*.h' -o -name '*.inc') \
              $(wildcard src/c4ix/libc/include/*.h src/c4ix/libc/include/*/*.h) \
-             src/c4ix/include/wkapp.h src/c4ix/include/wkapp.c $(NS)/c4.mk
+             src/c4ix/include/wkapp.h src/c4ix/include/wkapp.c src/c4pc/c4f.h src/c4pc/c4f.c $(NS)/c4.mk
 NS_LIBS   := libparserutils libwapcaplet libhubbub libcss libdom libnsutils libnsgif libnsbmp \
              libnsfb libsvgtiny libutf8proc libnslog libnspsl
 NS_INC    := $(NS_LIBS:%=-I $(NS)/libs/%/include) -I $(NS)/c4/inc -I $(NS)/c4/gen
@@ -59,7 +59,7 @@ NSF_utf8proc    = $(NS_REL) -I $(NS)/libs/libutf8proc/include/libutf8proc -I $(N
 NSF_nsfb        = $(NS_REL) -I $(NS)/libs/libnsfb/src -I src/c4ix/include
 NSF_nslog       = $(NS_REL) -I $(NS)/libs/libnslog/src -I $(NS)/libs/libnslog/build
 NSF_core        = -I $(NS) -I $(NS)/include -I $(NS)/frontends -I $(NS)/content/handlers $(NS_DEFS)
-NSF_fb          = $(NSF_core) -I $(NS)/frontends/framebuffer -D FB_USE_C4FONT
+NSF_fb          = $(NSF_core) -I $(NS)/frontends/framebuffer -D FB_USE_C4FONT -I src/c4pc
 NSF_c4ix        = $(NSF_core) -I src/c4ix/include -D FB_USE_C4FONT
 # a unit's group by where it is
 NS_DIRS   := libs/libparserutils/:parserutils libs/libwapcaplet/:wapcaplet libs/libhubbub/:hubbub \

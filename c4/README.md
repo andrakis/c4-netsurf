@@ -59,10 +59,11 @@ release/3.11.
     `netsurf` depends on; its README has their licence, the SIL OFL 1.1).
     Latin to Latin Extended-B, Greek, Cyrillic, punctuation, currency,
     arrows, mathematical operators, box drawing and shapes; a character they
-    have not got is the internal bitmap font's. Glyphs are filled with 4 x 4
-    samples a pixel as coverage, and kept; every step is integer
-    arithmetic, so that c4lc's NetSurf and gcc's draw a page alike, to the
-    byte;
+    have not got is the internal bitmap font's. The files are C4F2 (named
+    faces, delta-coded points), read and filled by c4's `src/c4pc/c4f.c`,
+    which font_c4.c includes and c4pc's display is to share (plan-fonts):
+    4 x 4 samples a pixel as coverage, every step integer arithmetic, so
+    that c4lc's NetSurf and gcc's draw a page alike, to the byte;
   - its `-s FILE`: with no desktop, the page drawn in a surface of `-w` x
     `-h` goes to FILE once it has loaded, as a binary PPM, and NetSurf quits.
     c4's test compares those pictures. gcc's build of the front end has this

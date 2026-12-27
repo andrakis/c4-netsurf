@@ -27,8 +27,10 @@
  * character a face has not got, or a face not found, is the internal
  * bitmap font's (font_internal.c).
  *
- * Every step is integer arithmetic, so that C4IX's NetSurf (c4lc) and
- * gcc's (c4's test-netsurf) draw a page the same, to the byte. */
+ * The faces are read and filled by c4's src/c4pc/c4f.c (plan-fonts),
+ * included here, which c4pc's display shares: every step is integer
+ * arithmetic, so that C4IX's NetSurf (c4lc) and gcc's (c4's test-netsurf)
+ * draw a page the same, to the byte. */
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -50,35 +52,24 @@
 #include "framebuffer/findfile.h"
 #include "framebuffer/font.h"
 
-/* a face: its glyphs by character, their contours and points */
-struct c4face {
-	int upem;
-	int n;
-	const uint8_t *glyphs;  /* n x 12 bytes: character, advance, contours, first contour */
-	int *cstart;            /* each contour's first point */
-	const uint8_t *cnt;     /* each contour's points, u16 */
-	const uint8_t *pts;     /* i16 x, y pairs */
-	uint8_t *data;
-};
+#include "c4f.c"
 
+/* the faces: by name, in face_of()'s order */
 static const char *face_names[] = {
 	"sans", "sans-italic", "sans-bold", "sans-bolditalic",
 	"serif", "serif-italic", "serif-bold", "serif-bolditalic",
 	"mono", "mono-italic", "mono-bold", "mono-bolditalic",
 };
 #define NFACES 12
-static struct c4face faces[NFACES];
+static c4f_face faces[NFACES];
+static unsigned char *face_data[NFACES];
+static bool face_ok[NFACES];
 
-static int u16le(const uint8_t *p) { return p[0] | (p[1] << 8); }
-static int i16le(const uint8_t *p) { int v = u16le(p); return v >= 0x8000 ? v - 0x10000 : v; }
-static uint32_t u32le(const uint8_t *p) { return p[0] | (p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-
-static bool load(struct c4face *f, const char *name)
+static bool load(int k, const char *name)
 {
 	char leaf[64], *path;
 	FILE *fp;
 	long len;
-	uint32_t ng, nc, np, k, at;
 
 	snprintf(leaf, sizeof(leaf), "c4ix/%s.c4f", name);
 	path = filepath_find(respaths, leaf);
@@ -95,60 +86,17 @@ static bool load(struct c4face *f, const char *name)
 	fseek(fp, 0, SEEK_END);
 	len = ftell(fp);
 	fseek(fp, 0, SEEK_SET);
-	f->data = malloc(len > 0 ? len : 1);
-	if (f->data == NULL || len < 24 || fread(f->data, 1, len, fp) != (size_t)len ||
-	    memcmp(f->data, "C4F1", 4) != 0) {
+	face_data[k] = malloc(len > 0 ? len : 1);
+	if (face_data[k] == NULL || fread(face_data[k], 1, len, fp) != (size_t)len ||
+	    !c4f_open(&faces[k], face_data[k], len)) {
 		fclose(fp);
-		free(f->data);
-		f->data = NULL;
+		free(face_data[k]);
+		face_data[k] = NULL;
 		return false;
 	}
 	fclose(fp);
-	f->upem = u16le(f->data + 4);
-	ng = u32le(f->data + 12);
-	nc = u32le(f->data + 16);
-	np = u32le(f->data + 20);
-	at = 24;
-	f->glyphs = f->data + at;
-	at += ng * 12;
-	f->cnt = f->data + at;
-	at += (nc * 2 + 3) & ~3u;
-	f->pts = f->data + at;
-	if (f->upem <= 0 || at + np * 4 > (uint32_t)len) {
-		free(f->data);
-		f->data = NULL;
-		return false;
-	}
-	f->cstart = malloc(sizeof(int) * (nc ? nc : 1));
-	if (f->cstart == NULL) {
-		free(f->data);
-		f->data = NULL;
-		return false;
-	}
-	for (k = 0, at = 0; k < nc; k++) {
-		f->cstart[k] = at;
-		at += u16le(f->cnt + 2 * k);
-	}
-	f->n = ng;
+	face_ok[k] = true;
 	return true;
-}
-
-/* the glyph's 12 bytes, or NULL */
-static const uint8_t *find(const struct c4face *f, uint32_t ucs4)
-{
-	int lo = 0, hi = f->n - 1, mid;
-	uint32_t c;
-	while (lo <= hi) {
-		mid = (lo + hi) / 2;
-		c = u32le(f->glyphs + 12 * mid);
-		if (c == ucs4)
-			return f->glyphs + 12 * mid;
-		if (c < ucs4)
-			lo = mid + 1;
-		else
-			hi = mid - 1;
-	}
-	return NULL;
 }
 
 /* ---- sizes ---- */
@@ -174,22 +122,10 @@ static int face_of(const plot_font_style_t *fs)
 	return k;
 }
 
-/* a/b rounded, b > 0 */
-static int div_round(int a, int b) { return a >= 0 ? (a + b / 2) / b : -((-a + b / 2) / b); }
-static int div_floor(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
-static int div_ceil(int a, int b) { return a >= 0 ? (a + b - 1) / b : -((-a) / b); }
 
-/* ---- glyphs made, and kept ---- */
+/* ---- glyphs filled, and kept ---- */
 
-#define SS 4            /* samples a pixel, each way */
-#define MAXDIM 256      /* pixels: a glyph bigger than this is not drawn */
-
-struct cglyph {
-	int x0, y0, w, h;   /* from the pen on the baseline, y down */
-	int adv64;
-	uint8_t *a;         /* w x h coverage; NULL: nothing to draw */
-};
-struct slot { int face, em, used; uint32_t ch; struct cglyph g; };
+struct slot { int face, em, used; uint32_t ch; c4f_glyph g; };
 #define SLOTS 4096
 static struct slot *tab;
 static int nused;
@@ -198,139 +134,21 @@ static void flush_all(void)
 {
 	int i;
 	for (i = 0; i < SLOTS; i++) {
-		free(tab[i].g.a);
-		tab[i].g.a = NULL;
+		c4f_glyph_free(&tab[i].g);
 		tab[i].used = 0;
 	}
 	nused = 0;
 }
 
-struct edge { int x0, y0, x1, y1, dir; };
-
-/* the outline at EM, filled */
-static void make(const struct c4face *f, const uint8_t *gl, int em, struct cglyph *g)
-{
-	int nc = u16le(gl + 6), c0 = u32le(gl + 8), c, k, n, st, ne, m;
-	int minx = 0, maxx = 0, miny = 0, maxy = 0, any = 0, x0, y0, w, h;
-	int row, sub, i, j, nx, wind, ca, cb, x, yc;
-	struct edge *e;
-	int *xs, *ds;
-	int *acc;
-
-	g->adv64 = div_round(u16le(gl + 4) * em, f->upem);
-	g->a = NULL;
-	g->x0 = g->y0 = g->w = g->h = 0;
-	if (nc == 0)
-		return;
-	/* the bounds, in 1/64 pixels, y down */
-	ne = 0;
-	for (c = 0; c < nc; c++) {
-		n = u16le(f->cnt + 2 * (c0 + c));
-		st = f->cstart[c0 + c];
-		ne += n;
-		for (k = 0; k < n; k++) {
-			int px = div_round(i16le(f->pts + 4 * (st + k)) * em, f->upem);
-			int py = -div_round(i16le(f->pts + 4 * (st + k) + 2) * em, f->upem);
-			if (!any || px < minx) minx = px;
-			if (!any || px > maxx) maxx = px;
-			if (!any || py < miny) miny = py;
-			if (!any || py > maxy) maxy = py;
-			any = 1;
-		}
-	}
-	x0 = div_floor(minx, 64);
-	y0 = div_floor(miny, 64);
-	w = div_ceil(maxx, 64) - x0 + 1;
-	h = div_ceil(maxy, 64) - y0 + 1;
-	if (w <= 0 || h <= 0 || w > MAXDIM || h > MAXDIM)
-		return;
-	/* the edges, in 1/64 pixels from the box's corner */
-	e = malloc(sizeof(*e) * (ne ? ne : 1));
-	xs = malloc(sizeof(int) * (ne ? ne : 1));
-	ds = malloc(sizeof(int) * (ne ? ne : 1));
-	acc = malloc(sizeof(int) * w);
-	g->a = malloc(w * h);
-	if (e == NULL || xs == NULL || ds == NULL || acc == NULL || g->a == NULL) {
-		free(e); free(xs); free(ds); free(acc); free(g->a);
-		g->a = NULL;
-		return;
-	}
-	m = 0;
-	for (c = 0; c < nc; c++) {
-		n = u16le(f->cnt + 2 * (c0 + c));
-		st = f->cstart[c0 + c];
-		for (k = 0; k < n; k++) {
-			int a = st + k, b = st + (k + 1 == n ? 0 : k + 1);
-			int ax = div_round(i16le(f->pts + 4 * a) * em, f->upem) - x0 * 64;
-			int ay = -div_round(i16le(f->pts + 4 * a + 2) * em, f->upem) - y0 * 64;
-			int bx = div_round(i16le(f->pts + 4 * b) * em, f->upem) - x0 * 64;
-			int by = -div_round(i16le(f->pts + 4 * b + 2) * em, f->upem) - y0 * 64;
-			if (ay == by)
-				continue;
-			if (ay < by) {
-				e[m].x0 = ax; e[m].y0 = ay; e[m].x1 = bx; e[m].y1 = by; e[m].dir = 1;
-			} else {
-				e[m].x0 = bx; e[m].y0 = by; e[m].x1 = ax; e[m].y1 = ay; e[m].dir = -1;
-			}
-			m++;
-		}
-	}
-	for (row = 0; row < h; row++) {
-		memset(acc, 0, sizeof(int) * w);
-		for (sub = 0; sub < SS; sub++) {
-			yc = row * 64 + sub * (64 / SS) + (32 / SS);
-			nx = 0;
-			for (i = 0; i < m; i++) {
-				if (yc < e[i].y0 || yc >= e[i].y1)
-					continue;
-				x = e[i].x0 + (yc - e[i].y0) * (e[i].x1 - e[i].x0) / (e[i].y1 - e[i].y0);
-				/* in order by x, as they come */
-				j = nx++;
-				while (j > 0 && xs[j - 1] > x) {
-					xs[j] = xs[j - 1];
-					ds[j] = ds[j - 1];
-					j--;
-				}
-				xs[j] = x;
-				ds[j] = e[i].dir;
-			}
-			/* nonzero: inside while the winding is not 0; a sample is
-			 * in when its centre is in [xa, xb) */
-			wind = 0;
-			for (i = 0; i + 1 < nx; i++) {
-				wind += ds[i];
-				if (wind == 0)
-					continue;
-				ca = div_ceil(xs[i] - 32 / SS, 64 / SS);
-				cb = div_ceil(xs[i + 1] - 32 / SS, 64 / SS);
-				if (ca < 0) ca = 0;
-				if (cb > w * SS) cb = w * SS;
-				for (k = ca; k < cb; k++)
-					acc[k / SS]++;
-			}
-		}
-		for (x = 0; x < w; x++) {
-			int v = acc[x] * 255 / (SS * SS);
-			g->a[row * w + x] = v > 255 ? 255 : v;
-		}
-	}
-	free(e); free(xs); free(ds); free(acc);
-	g->x0 = x0;
-	g->y0 = y0;
-	g->w = w;
-	g->h = h;
-}
-
-/* the glyph of UCS4 in the face at EM, made once; NULL when the face
+/* the glyph of UCS4 in the face at EM, filled once; NULL when the face
  * has not got it */
-static const struct cglyph *glyph(int face, int em, uint32_t ucs4)
+static const c4f_glyph *glyph(int face, int em, uint32_t ucs4)
 {
-	const struct c4face *f = &faces[face];
-	const uint8_t *gl;
+	const unsigned char *gl;
 	uint32_t h, i;
 	struct slot *sl;
 
-	if (f->data == NULL || (gl = find(f, ucs4)) == NULL)
+	if (!face_ok[face] || (gl = c4f_find(&faces[face], (int)ucs4)) == NULL)
 		return NULL;
 	if (tab == NULL) {
 		tab = calloc(SLOTS, sizeof(*tab));
@@ -355,7 +173,10 @@ static const struct cglyph *glyph(int face, int em, uint32_t ucs4)
 		sl->face = face;
 		sl->em = em;
 		sl->ch = ucs4;
-		make(f, gl, em, &sl->g);
+		if (!c4f_fill(&faces[face], gl, em, &sl->g)) {
+			sl->g.a = NULL;
+			sl->g.adv64 = c4f_advance64(&faces[face], gl, em);
+		}
 		nused++;
 		return &sl->g;
 	}
@@ -367,7 +188,7 @@ static int fallback_scale(int em) { return em >= 64 * 24 ? 2 : 1; }
 /* how far the pen goes after UCS4, in 1/64 pixels */
 static int advance64(const plot_font_style_t *fs, int face, int em, uint32_t ucs4)
 {
-	const struct cglyph *g;
+	const c4f_glyph *g;
 	if (!codepoint_displayable(ucs4))
 		return 0;
 	g = glyph(face, em, ucs4);
@@ -382,7 +203,7 @@ bool fb_font_init(void)
 {
 	int k;
 	for (k = 0; k < NFACES; k++)
-		load(&faces[k], face_names[k]);
+		load(k, face_names[k]);
 	return true;
 }
 
@@ -395,9 +216,11 @@ bool fb_font_finalise(void)
 		tab = NULL;
 	}
 	for (k = 0; k < NFACES; k++) {
-		free(faces[k].data);
-		free(faces[k].cstart);
-		memset(&faces[k], 0, sizeof(faces[k]));
+		if (face_ok[k])
+			c4f_close(&faces[k]);
+		free(face_data[k]);
+		face_data[k] = NULL;
+		face_ok[k] = false;
 	}
 	return true;
 }
@@ -408,7 +231,7 @@ nserror fb_c4_plot_text(nsfb_t *nsfb, const plot_font_style_t *fs, int x, int y,
 	int face = face_of(fs), em = em64(fs), pen = 0, px;
 	size_t nxt = 0;
 	uint32_t ucs4;
-	const struct cglyph *g;
+	const c4f_glyph *g;
 	nsfb_bbox_t loc;
 
 	while (nxt < length) {
