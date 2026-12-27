@@ -2,12 +2,11 @@
 # test-netsurf.sh: c4/tests/pages drawn by NetSurf under C4IX (the disk's
 # /bin/netsurf, which c4-images.sh linked, and its /usr/share/netsurf) and by
 # the gcc build of the same source (.netsurf/host/netsurf), each on libnsfb's
-# RAM surface at 640x480, 32 bits a pixel: NetSurf's -s writes the screen
-# once the page has loaded, and quits. The two pictures of each page must be
-# the same bytes: C4IX says each one's CRC-32 and size (crc32), the host
-# works its own out. The toolbar has no URL bar (the host's pages are at
-# another path) and -s leaves the status bar empty (it says how long the
-# page took). And about:welcome, NetSurf's home page. Run from c4's root
+# RAM surface at 640x480, 32 bits a pixel: NetSurf's -s draws the page with
+# no desktop (no toolbar, status or scroll bars: frontends/c4ix) and writes
+# it once the page has loaded, and quits. The two pictures of each page must
+# be the same bytes: C4IX says each one's CRC-32 and size (crc32), the host
+# works its own out. And about:welcome, NetSurf's home page. Run from c4's root
 # (make test-netsurf). Its disk, links to the images' files, is
 # .netsurf/disk; the pictures and logs are in .netsurf/test, both kept when
 # a page differs.
@@ -31,7 +30,7 @@ else
   EXTRA= RUN=netsurf PRE=
 fi
 # NetSurf's own options (--NAME=VALUE) come before the front end's
-ARGS="--fb_toolbar_layout=blfsrtc -f ram -b 32 -w 640 -h 480"
+ARGS="-w 640 -h 480"
 URLS=${NS_URLS:-"file:///nstest/text.html file:///nstest/layout.html file:///nstest/images.html about:welcome"}
 name() { echo $1 | sed 's|.*/||; s|\.html$||; s|^about:||'; }
 # the host's: the same pages from this tree, its resources from the source

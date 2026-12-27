@@ -12,7 +12,7 @@ case "$1" in
 c4ix)
     rm -f $DISK/c4ix-netsurf.c4r $DISK/c4ix-netsurf-*
     BRO=$OUT/build-bearssl
-    if [ -f .netsurf/32/frontends/framebuffer/gui.c4o ] && [ -f .curl/32/libcurl.c4l ] && [ -f .zlib/32/libz.c4l ] &&
+    if [ -f .netsurf/32/frontends/c4ix/gui.c4o ] && [ -f .curl/32/libcurl.c4l ] && [ -f .zlib/32/libz.c4l ] &&
        [ -f $BRO/src_c4ix_tls_tls.c4o ] && [ -f $PB/lib/libiconv.c4l ] && [ -f $PB/lib/libc.c4s ]; then
         say "linking NetSurf for C4IX"
         ./c4rlink32 $(sed 's|^[a-z0-9]* \(.*\)\.c$|.netsurf/32/\1.c4o|' ports/netsurf/c4/units.txt) \

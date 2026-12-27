@@ -3,8 +3,9 @@
 # tools and variables (ports/README.md in c4). Without it, c4 builds
 # everything else.
 
-# NetSurf's framebuffer front end and the libraries it is built on
-# (vendored under libs/), compiled by c4lc against C4IX's libc, 32-bit:
+# NetSurf's C4IX front end (frontends/c4ix: app windows on the desktop,
+# drawn by the framebuffer front end's plotters) and the libraries it is
+# built on (vendored under libs/), compiled by c4lc against C4IX's libc, 32-bit:
 # the units c4/units.txt names, each with its library's flags (its group,
 # NSF_GROUP below) and the switches a framebuffer build of NetSurf has
 # (NS_DEFS: c4/README.md). make builds the objects (netsurf-objs, in
@@ -17,7 +18,7 @@ NS_UNITS  := $(shell awk '{print $$2}' $(NS)/c4/units.txt)
 NS_HDRS   := $(shell find $(NS)/libs $(NS)/content $(NS)/desktop $(NS)/utils $(NS)/include \
                $(NS)/frontends/framebuffer $(NS)/c4/gen -name '*.h' -o -name '*.inc') \
              $(wildcard src/c4ix/libc/include/*.h src/c4ix/libc/include/*/*.h) \
-             src/c4ix/include/window.h src/c4ix/include/window.c $(NS)/c4.mk
+             src/c4ix/include/wkapp.h src/c4ix/include/wkapp.c $(NS)/c4.mk
 NS_LIBS   := libparserutils libwapcaplet libhubbub libcss libdom libnsutils libnsgif libnsbmp \
              libnsfb libsvgtiny libutf8proc libnslog libnspsl
 NS_INC    := $(NS_LIBS:%=-I $(NS)/libs/%/include) -I $(NS)/c4/inc -I $(NS)/c4/gen
@@ -59,16 +60,18 @@ NSF_nsfb        = $(NS_REL) -I $(NS)/libs/libnsfb/src -I src/c4ix/include
 NSF_nslog       = $(NS_REL) -I $(NS)/libs/libnslog/src -I $(NS)/libs/libnslog/build
 NSF_core        = -I $(NS) -I $(NS)/include -I $(NS)/frontends -I $(NS)/content/handlers $(NS_DEFS)
 NSF_fb          = $(NSF_core) -I $(NS)/frontends/framebuffer
+NSF_c4ix        = $(NSF_core) -I src/c4ix/include
 # a unit's group by where it is
 NS_DIRS   := libs/libparserutils/:parserutils libs/libwapcaplet/:wapcaplet libs/libhubbub/:hubbub \
              libs/libcss/:css libs/libdom/:dom libs/libnsutils/:nsutils libs/libnsgif/:nsgif \
              libs/libnsbmp/:nsbmp libs/libsvgtiny/:svgtiny libs/libnspsl/:nspsl libs/libutf8proc/:utf8proc \
              libs/libnsfb/:nsfb libs/libnslog/:nslog content/:core desktop/:core utils/:core \
-             frontends/framebuffer/:fb c4/gen/:fb
+             frontends/framebuffer/:fb c4/gen/:fb frontends/c4ix/:c4ix
 
-# for C4IX: c4lc, at 32 bits; on C4IX with curl for http and https
+# for C4IX: c4lc, at 32 bits; on C4IX with curl for http and https, and
+# the desktop's windows (NS_C4IX_DESKTOP: frontends/c4ix's wkapp calls)
 NS_FLAGS  = -O $(IMG_G) -mfuse -conforming -fno-builtin -c -D __C4IX_UNSIGNED_SIZE_T=2 $(NS_INC) \
-             -D WITH_CURL $(CURL_CFLAGS) -I src/c4ix/libc/include
+             -D WITH_CURL $(CURL_CFLAGS) -I src/c4ix/libc/include -D NS_C4IX_DESKTOP
 define NS_RULE
 .netsurf/32/$(1)%.c4o: $$(NS)/$(1)%.c $$(NS_HDRS) $$(C4LC_LISP) .img_g | $$(LC32_BIN)
 	@mkdir -p $$(dir $$@)
@@ -81,10 +84,11 @@ PORT_OBJS += netsurf-objs
 PHONY += netsurf-objs
 
 # ... and by gcc for the host, 32-bit as c4 is, for test-netsurf's reference:
-# the same units but C4IX's window and the curl fetcher, with ports/zlib's gcc build;
+# the same units but the curl fetcher, with ports/zlib's gcc build, and the
+# front end with -s alone (no NS_C4IX_DESKTOP);
 # curl.h, which content/fetch.c includes, but not libcurl: its pages are files
 NS_HOSTCC  = gcc -m32 -O1 -w -fno-pie -std=gnu99 -D _GNU_SOURCE $(NS_INC) $(ZL_CFLAGS) -I $(CU)/include -D CURL_STATICLIB
-NS_HUNITS := $(filter-out libs/libnsfb/src/surface/c4ix.c content/fetchers/curl.c,$(NS_UNITS))
+NS_HUNITS := $(filter-out content/fetchers/curl.c,$(NS_UNITS))
 define NS_HRULE
 .netsurf/host/$(1)%.o: $$(NS)/$(1)%.c $$(NS_HDRS)
 	@mkdir -p $$(dir $$@)
@@ -97,8 +101,8 @@ netsurf-host: .netsurf/host/netsurf
 PHONY += netsurf-host
 
 # test-netsurf: c4/tests' pages drawn by /bin/netsurf under C4IX (the disk's,
-# which c4-images.sh linked) and by the gcc build, as pictures of the screen:
-# the same bytes
+# which c4-images.sh linked) and by the gcc build, as pictures of the page
+# (-s, with no desktop): the same bytes
 test-netsurf: .netsurf/host/netsurf c4bb-images c4pc-host
 	bash $(NS)/c4/tests/test-netsurf.sh
 PORT_TESTS += test-netsurf

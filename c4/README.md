@@ -1,8 +1,9 @@
 # NetSurf for C4IX
 
-NetSurf 3.11's framebuffer front end, built by c4lc against C4IX's libc, as
-C4IX's web browser: `/bin/netsurf`, Go > Accessories > Web Browser
-(NetSurf), in a window of its own on the desktop. This is c4's port of it
+NetSurf 3.11 with a front end of C4IX's (`frontends/c4ix`), built by c4lc
+against C4IX's libc, as C4IX's web browser: `/bin/netsurf`, Go >
+Accessories > Web Browser (NetSurf), in a window of its own on the desktop,
+with the desktop's menu bar, toolbar, status line and scroll bars. This is c4's port of it
 (c4's `ports/README.md`), the branch `c4` of andrakis/c4-netsurf, on
 release/3.11.
 
@@ -18,28 +19,39 @@ release/3.11.
     libnslog's filter lexer and parser (flex, bison), libhubbub's entities
     and libparserutils's charset aliases (their perl), libcss's property
     parsers (its own generator);
-  - `c4/gen`: the front end's images, by `c4/gen-images.py` (NetSurf's
-    `tools/convert_image.c` needs libpng; this writes what it writes, and
-    Pillow reads the same pixels), its internal font (`tools/convert_font.c`,
-    built with gcc), and `testament.h`, fixed;
+  - `c4/gen`: the framebuffer front end's images, by `c4/gen-images.py`
+    (NetSurf's `tools/convert_image.c` needs libpng; this writes what it
+    writes, and Pillow reads the same pixels; no longer built: they were
+    fbtk's), its internal font (`tools/convert_font.c`, built with gcc), and
+    `testament.h`, fixed;
   - `frontends/framebuffer/res/en/Messages`, the English messages for the
     framebuffer (`tools/split-messages.pl`).
 - The changes:
   - libsvgtiny parses with hubbub (`SVGTINY_USE_HUBBUB`), not expat: the
     first `<svg>` in the document;
-  - libnsfb has a surface of C4IX's, `src/surface/c4ix.c`: the desktop's
-    window (c4's `src/c4ix/include/window.h`). It takes 8-bit frames with a
-    palette, so the surface is NSFB_FMT_I8 with libnsfb's own palette, which
-    its plotters dither to, and a frame goes when the last one has been drawn.
-    The canvas follows the window's size; the desktop draws the pointer. It
-    is the default surface (the lowest numbered: NSFB_SURFACE_C4IX); `-f ram`
-    still draws in memory;
-  - the front end's `-s FILE`: once the page has loaded and been drawn, the
-    screen goes to FILE as a binary PPM and NetSurf quits; the status bar is
-    left empty then, as it says how long the page took. c4's test compares
-    those pictures;
-  - the front end picks the lowest numbered surface by default, as it meant
-    to: it took the last one registered.
+  - the front end, `frontends/c4ix/gui.c`: each browser window is an app
+    window on the desktop (c4's `src/c4ix/include/wkapp.h`; c4's
+    plan-native-windows N7). The desktop draws its menus (File, Edit, View,
+    Navigate, Help), its toolbar (Back, Forward, Reload or Stop, Home, the
+    address field and the throbber), its status line, its scroll bars and
+    its pop-up menu; the page is a 32-bit surface of NetSurf's memory, which
+    the desktop borrows once and draws from where it lies. The page is drawn
+    there by the framebuffer front end's plotters (`framebuffer.c`, on a
+    libnsfb RAM surface whose buffer is that memory), with its bitmaps, its
+    internal font, its scheduler, fetch table and resource paths; not fbtk.
+    What NetSurf asks to have redrawn is drawn at the next turn of the loop
+    and presented as that rectangle alone, scrolling moves the rows that stay,
+    and the loop sleeps until the desktop says something or a job is due.
+    With no desktop it says so and stops, unless it has `-s`;
+  - its `-s FILE`: with no desktop, the page drawn in a surface of `-w` x
+    `-h` goes to FILE once it has loaded, as a binary PPM, and NetSurf quits.
+    c4's test compares those pictures. gcc's build of the front end has this
+    alone (it is built without `NS_C4IX_DESKTOP`);
+  - libnsfb has a surface of C4IX's, `src/surface/c4ix.c`, which the
+    framebuffer front end drew in until N7 (the desktop's window by
+    `window.h`, 8-bit frames with a palette): kept, not built;
+  - the framebuffer front end's `-s FILE` and its pick of the lowest
+    numbered surface: kept, not built.
 - `c4.mk`, `c4-images.sh`, `c4ix.vfs.txt`: c4's build (below).
 - `c4/units.txt`: the C files c4 compiles, GROUP PATH a line, made by
   `c4/mkunits.py` from the makefiles' lists (read as text: upstream's
@@ -67,7 +79,13 @@ about:licence show. It reads `~/.netsurf/Choices` if there is one.
 `make test-netsurf` (c4/tests/test-netsurf.sh): the pages in
 `c4/tests/pages` (text, a layout of tables, floats, flex and positions, and
 GIF, BMP and SVG images) and about:welcome, each drawn by C4IX's
-`/bin/netsurf` on the RAM surface at 640x480, 32 bits a pixel, and by gcc's
-build of the same source on the host (`.netsurf/host/netsurf`, without curl,
-as its pages are files): the two pictures must be the same bytes. The
-toolbar has no URL bar there, as the host's pages are at another path.
+`/bin/netsurf` with `-s` (no desktop, so the page alone) at 640x480, 32
+bits a pixel, and by gcc's build of the same source on the host
+(`.netsurf/host/netsurf`, without curl, as its pages are files): the two
+pictures must be the same bytes.
+
+c4's `make test-desktop-netsurf` (`libjs/tests/test-desktop-netsurf.mjs`)
+runs it on the desktop, in node: its window, menus, field and status line;
+a page's colours where the display draws them from NetSurf's memory; a link
+followed, Back and Forward, the wheel, a resize; idle, it draws nothing and
+runs almost nothing; Quit leaves no task.
