@@ -29,13 +29,21 @@ release/3.11.
 - The changes:
   - libsvgtiny parses with hubbub (`SVGTINY_USE_HUBBUB`), not expat: the
     first `<svg>` in the document;
-  - the front end, `frontends/c4ix/gui.c`: each browser window is an app
-    window on the desktop (c4's `src/c4ix/include/wkapp.h`; c4's
-    plan-native-windows N7). The desktop draws its menus (File, Edit, View,
-    Navigate, Help), its toolbar (Back, Forward, Reload or Stop, Home, the
-    address field and the throbber), its status line, its scroll bars and
-    its pop-up menu; the page is a 32-bit surface of NetSurf's memory, which
-    the desktop borrows once and draws from where it lies. The page is drawn
+  - the front end, `frontends/c4ix`: each browser window is an app window
+    on the desktop (c4's `src/c4ix/include/wkapp.h`; c4's
+    plan-native-windows N7 and N8). The desktop draws its menus (File, Edit,
+    View, Navigate, Help), its toolbar (Back, Forward, Reload or Stop, Home,
+    the address field and the throbber), its tabs once it has two, its
+    status line, its scroll bars and its pop-up menu; the page is a 32-bit
+    surface of NetSurf's memory, which the desktop borrows once and draws
+    from where it lies, the tab in front drawing there. `gui.c` is the
+    windows, tabs and loop; `download.c` the downloads (to `~/Downloads`, or
+    Settings' folder, or where Save Link As or Save Page As said) and their
+    Downloads window, a list the desktop draws (WA_DRAW); `prefs.c` Settings,
+    the desktop's form dialog, written to `~/.netsurf/Choices`; `corewin.c`
+    the core's Global History, Bookmarks, Cookies and Local History windows.
+    NetSurf keeps `~/.netsurf/Cookies`, `URLs` (the global history) and
+    `Hotlist` (the bookmarks); with no HOME, `/tmp/.netsurf`. The page is drawn
     there by the framebuffer front end's plotters (`framebuffer.c`, on a
     libnsfb RAM surface whose buffer is that memory), with its bitmaps, its
     internal font, its scheduler, fetch table and resource paths; not fbtk.
@@ -87,5 +95,9 @@ pictures must be the same bytes.
 c4's `make test-desktop-netsurf` (`libjs/tests/test-desktop-netsurf.mjs`)
 runs it on the desktop, in node: its window, menus, field and status line;
 a page's colours where the display draws them from NetSurf's memory; a link
-followed, Back and Forward, the wheel, a resize; idle, it draws nothing and
-runs almost nothing; Quit leaves no task.
+followed, Back and Forward, the wheel, a resize; tabs; downloads the same
+bytes as their files, and the Downloads window; the history and bookmarks
+windows; Settings kept across a restart; idle, it draws nothing and runs
+almost nothing; Quit leaves no task. c4's `make test-tls` draws a page over
+https with `-s` (the 32-bit disk's NetSurf), the same picture as gcc's
+build draws of the file.

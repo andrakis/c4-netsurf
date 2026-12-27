@@ -76,7 +76,7 @@ fb = ['frontends/framebuffer/' + f for f in ('framebuffer.c schedule.c bitmap.c 
       'font_internal.c').split()]
 fb += ['c4/gen/font-ns-sans.c']
 add('fb', fb)
-add('c4ix', ['frontends/c4ix/gui.c'])
+add('c4ix', ['frontends/c4ix/' + f for f in 'gui.c download.c prefs.c corewin.c'.split()])
 
 with open('c4/units.txt', 'w') as f:
     for g, p in units:

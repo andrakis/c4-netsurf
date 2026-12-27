@@ -63,6 +63,10 @@ NSOPTION_STRING(fb_face_monospace_bold, NULL)
 NSOPTION_STRING(fb_face_cursive, NULL)
 NSOPTION_STRING(fb_face_fantasy, NULL)
 
+/* the C4IX front end's (frontends/c4ix), last, so that the others keep their
+ * numbers: where downloads go (NULL: ~/Downloads) */
+NSOPTION_STRING(c4ix_downloads, NULL)
+
 /*
  * Local Variables:
  * c-basic-offset:8

@@ -23,12 +23,15 @@
  * Each browser window is an app window of its own (src/c4ix/include/
  * wkapp.h in c4): the desktop draws its menu bar, its toolbar (Back,
  * Forward, Reload or Stop, Home, the address field and the throbber), its
- * status line and its scroll bars, and the page is a 32-bit surface of
- * NetSurf's memory, which the desktop borrows once and draws from where it
- * lies. The page is drawn there by the framebuffer front end's plotters
- * (framebuffer.c, on a libnsfb RAM surface whose buffer is that memory),
- * with its bitmaps, its internal font, its scheduler, fetch table and
- * resource paths; not fbtk.
+ * tabs once it has two, its status line and its scroll bars, and the page
+ * is a 32-bit surface of NetSurf's memory, which the desktop borrows once
+ * and draws from where it lies. A window's tabs share its surface: the one
+ * in front draws there. The page is drawn by the framebuffer front end's
+ * plotters (framebuffer.c, on a libnsfb RAM surface whose buffer is that
+ * memory), with its bitmaps, its internal font, its scheduler, fetch table
+ * and resource paths; not fbtk. Downloads (download.c), Settings
+ * (prefs.c) and the core's history, bookmarks and cookies windows
+ * (corewin.c) are app windows and dialogs too.
  *
  * What NetSurf asks to have redrawn is gathered, drawn at the next turn
  * of the loop, and presented as that rectangle alone; then nothing is
@@ -44,6 +47,10 @@
  * writes it once the page has loaded as a binary PPM, then quits: what
  * c4's test-netsurf compares with the gcc build of this same file (which
  * has only that mode: NS_C4IX_DESKTOP is C4IX's build alone).
+ *
+ * What it keeps is in ~/.netsurf: Choices (Settings), Cookies, URLs (the
+ * global history) and Hotlist (the bookmarks); downloads go to
+ * ~/Downloads unless Settings says another folder.
  */
 
 #include <stdint.h>
@@ -54,6 +61,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <nsutils/time.h>
 
@@ -79,6 +87,7 @@
 #include "netsurf/url_db.h"
 #include "desktop/browser_history.h"
 #include "desktop/searchweb.h"
+#include "desktop/hotlist.h"
 
 struct fbtk_bitmap;
 #include "framebuffer/framebuffer.h"
@@ -93,6 +102,7 @@ struct fbtk_bitmap;
 #define C4IX_SHARED 1
 #endif
 #include "wkapp.h"
+#include "c4ix/c4ix.h"
 
 #ifndef NS_C4IX_DESKTOP
 int wkapp_open() { return 0; }
@@ -109,6 +119,9 @@ void wkapp_popup(int win, int x, int y, char *items) { }
 void wkapp_pointer(int win, int shape) { }
 void wkapp_copy(char *text, int n) { }
 void wkapp_paste(int win) { }
+void wkapp_draw(int win, int *ops, int n) { }
+void wkapp_raise(int win) { }
+void wkapp_size(int win, int w, int h) { }
 void wkapp_widget(int win, int id, int kind, int row, int flags, int value, int weight, char *text) { }
 void wkapp_scroll(int win, int which, int total, int visible, int pos) { }
 void wkapp_dialog(int win, int id, int kind, int flags, char *text) { }
@@ -118,31 +131,25 @@ int wkapp_fd() { return -1; }
 void wkapp_screen(int *w, int *h) { *w = *h = 0; }
 #endif
 
-/* the desktop's key codes (the browser's keyCodes) and modifiers, and its
- * pointer shapes (winkit.h, gui.h in c4) */
-enum { K_BACK = 8, K_TAB = 9, K_ENTER = 13, K_ESC = 27, K_PGUP = 33, K_PGDN = 34,
-       K_END = 35, K_HOME = 36, K_LEFT = 37, K_UP = 38, K_RIGHT = 39, K_DOWN = 40,
-       K_DEL = 46, K_0 = 48, K_F5 = 116, K_PLUS = 107, K_MINUS = 109,
-       K_EQUALS = 187, K_DASH = 189,
-       M_SHIFT = 1, M_CTRL = 2, M_ALT = 4 };
+/* the desktop's pointer shapes (gui.h in c4) */
 enum { P_ARROW = 0, P_TEXT = 1, P_HAND = 3, P_MOVE = 4, P_WAIT = 5, P_CROSS = 6 };
 
-/* the toolbar's and status line's widgets */
+/* the toolbar's, tabs' and status line's widgets */
 enum { W_BACK = 1, W_FORWARD = 2, W_RELOAD = 3, W_HOME = 4, W_URL = 10, W_THROB = 11,
-       W_STATUS = 13 };
-/* dialogs */
-enum { D_OPEN = 1, D_YES = 1 };   /* D_YES: an answer's OK (winkit's WK_YES) */
+       W_TABS = 12, W_STATUS = 13 };
 /* the surface each window has */
 enum { SID = 1 };
+#define MAX_TABS 16
 
 /* what the menus, the pop-up menu and the keys do */
 enum cmd {
-	C_NONE, C_NEWWIN, C_OPENFILE, C_OPENLOC, C_CLOSE, C_QUIT,
-	C_CUT, C_COPY, C_PASTE, C_SELALL,
+	C_NONE, C_NEWWIN, C_NEWTAB, C_OPENFILE, C_OPENLOC, C_SAVEPAGE, C_CLOSETAB, C_CLOSE, C_QUIT,
+	C_CUT, C_COPY, C_PASTE, C_SELALL, C_SETTINGS,
 	C_RELOAD, C_STOP, C_ZIN, C_ZOUT, C_ZNORM,
-	C_BACK, C_FORWARD, C_HOME,
+	C_BACK, C_FORWARD, C_HOME, C_LOCALHIST, C_GLOBALHIST, C_ADDBOOK, C_BOOKMARKS,
+	C_DOWNLOADS, C_COOKIES,
 	C_ABOUT, C_LICENCE, C_WELCOME,
-	C_LINKWIN, C_LINKCOPY
+	C_LINKTAB, C_LINKWIN, C_LINKSAVE, C_LINKCOPY
 };
 
 /* the menu bar: its menus, and each one's items (separators counted) */
@@ -150,16 +157,22 @@ static const char *menu_titles[] = { "File", "Edit", "View", "Navigate", "Help" 
 #define N_MENUS 5
 static const struct mitem { int menu; const char *label; enum cmd cmd; } menu_items[] = {
 	{ 0, "New Window\tCtrl+N", C_NEWWIN },
+	{ 0, "New Tab\tCtrl+T", C_NEWTAB },
 	{ 0, "Open File...\tCtrl+O", C_OPENFILE },
 	{ 0, "Open Location\tCtrl+L", C_OPENLOC },
 	{ 0, "-", C_NONE },
-	{ 0, "Close Window\tCtrl+W", C_CLOSE },
+	{ 0, "Save Page As...\tCtrl+S", C_SAVEPAGE },
+	{ 0, "-", C_NONE },
+	{ 0, "Close Tab\tCtrl+W", C_CLOSETAB },
+	{ 0, "Close Window\tCtrl+Shift+W", C_CLOSE },
 	{ 0, "Quit\tCtrl+Q", C_QUIT },
 	{ 1, "Cut\tCtrl+X", C_CUT },
 	{ 1, "Copy\tCtrl+C", C_COPY },
 	{ 1, "Paste\tCtrl+V", C_PASTE },
 	{ 1, "-", C_NONE },
 	{ 1, "Select All\tCtrl+A", C_SELALL },
+	{ 1, "-", C_NONE },
+	{ 1, "Settings...", C_SETTINGS },
 	{ 2, "Reload\tF5", C_RELOAD },
 	{ 2, "Stop\tEsc", C_STOP },
 	{ 2, "-", C_NONE },
@@ -169,46 +182,59 @@ static const struct mitem { int menu; const char *label; enum cmd cmd; } menu_it
 	{ 3, "Back\tAlt+Left", C_BACK },
 	{ 3, "Forward\tAlt+Right", C_FORWARD },
 	{ 3, "Home\tAlt+Home", C_HOME },
+	{ 3, "-", C_NONE },
+	{ 3, "Local History", C_LOCALHIST },
+	{ 3, "Global History\tCtrl+H", C_GLOBALHIST },
+	{ 3, "-", C_NONE },
+	{ 3, "Add Bookmark\tCtrl+D", C_ADDBOOK },
+	{ 3, "Bookmarks\tCtrl+B", C_BOOKMARKS },
+	{ 3, "-", C_NONE },
+	{ 3, "Downloads\tCtrl+J", C_DOWNLOADS },
+	{ 3, "Cookies", C_COOKIES },
 	{ 4, "About NetSurf", C_ABOUT },
 	{ 4, "Licence", C_LICENCE },
 	{ 4, "Welcome", C_WELCOME },
 };
 #define N_ITEMS ((int)(sizeof(menu_items) / sizeof(menu_items[0])))
 /* the items whose greying follows the page: Navigate's Back and Forward,
- * View's Reload and Stop */
-enum { MI_NAV = 3, MI_BACK = 0, MI_FORWARD = 1, MI_VIEW = 2, MI_RELOAD = 0, MI_STOP = 1 };
-#define POP_MAX 8
+ * View's Stop */
+enum { MI_NAV = 3, MI_BACK = 0, MI_FORWARD = 1, MI_VIEW = 2, MI_STOP = 1 };
+#define POP_MAX 12
+
+/* a window of the desktop's: its tabs, each a browser window of the core's */
+struct bwin {
+	struct surf s;
+	struct gui_window *tab[MAX_TABS];
+	int ntabs, front;
+	struct bwin *next;
+	int sbar[2][3];         /* the scroll bars as sent: total, visible, position */
+	int back, forward;      /* as the toolbar shows them (-1 not yet) */
+	int throb;              /* ... and the throbber */
+	int pointer;
+	char *status;
+	char *tabtext;          /* the tabs' labels as sent */
+	nsurl *link;            /* the pop-up menu's link */
+	enum cmd pop[POP_MAX];
+};
 
 struct gui_window {
 	struct browser_window *bw;
-	struct gui_window *next, *prev;
-	int win;                /* the desktop's window (0: -s, none) */
-	nsfb_t *nsfb;           /* the page's surface */
-	int w, h;               /* its size: the pane's */
-	int nw, nh;             /* a size the desktop gave, not taken yet */
-	bool sized;             /* the desktop has said its size */
+	struct bwin *b;
 	int sx, sy;             /* the scroll, as drawn */
 	int panx, pany;         /* the scroll yet to come */
-	bool redraw;            /* box needs drawing */
-	int x0, y0, x1, y1;     /* in the surface */
-	bool waiting;           /* presented, not read yet */
 	bool caret;
 	int cx, cy, ch;         /* the caret, in the page */
-	int pointer;
 	bool throbbing;
-	int back, forward;      /* as the toolbar shows them (-1 not yet) */
-	int sbar[2][3];         /* the scroll bars as sent: total, visible, position */
+	char *title;
 	char *status;
-	nsurl *link;            /* the pop-up menu's link */
-	enum cmd pop[POP_MAX];
 	int drag, button, dx, dy;   /* a press, perhaps becoming a drag */
 	uint64_t last_click;
 	int clicks;
 };
 
-static struct gui_window *window_list;
+static struct bwin *bwins;
 static bool quitting;
-static bool desktop;            /* windows are the desktop's */
+bool c4ix_desktop;              /* windows are the desktop's */
 static const char *shot_file;   /* -s */
 static bool shot_ready;
 static int fewidth, feheight, febpp;
@@ -240,35 +266,179 @@ static void sleep_ms(int ms)
 	select(0, NULL, NULL, NULL, &tv);
 }
 
-static struct gui_window *window_of(int win)
+/* ~/.netsurf/LEAF; with no HOME, /tmp/.netsurf/LEAF */
+char *c4ix_path(const char *leaf)
 {
-	struct gui_window *gw;
-	for (gw = window_list; gw != NULL; gw = gw->next)
-		if (gw->win == win)
-			return gw;
+	const char *h = getenv("HOME");
+	char *p;
+	if (h == NULL || h[0] == '\0')
+		h = "/tmp";
+	p = malloc(strlen(h) + strlen(leaf) + 12);
+	if (p != NULL)
+		sprintf(p, "%s/.netsurf/%s", h, leaf);
+	return p;
+}
+
+char *c4ix_downloads_dir(void)
+{
+	const char *d = nsoption_charp(c4ix_downloads);
+	const char *h = getenv("HOME");
+	char *p;
+	if (d != NULL && d[0] != '\0')
+		return strdup(d);
+	if (h == NULL || h[0] == '\0')
+		h = "/tmp";
+	p = malloc(strlen(h) + 12);
+	if (p != NULL)
+		sprintf(p, "%s/Downloads", h);
+	return p;
+}
+
+void c4ix_mkdirs(const char *path)
+{
+	char buf[512];
+	size_t k;
+	if (strlen(path) >= sizeof(buf))
+		return;
+	strcpy(buf, path);
+	for (k = 1; buf[k] != '\0'; k++) {
+		if (buf[k] != '/')
+			continue;
+		buf[k] = '\0';
+		mkdir(buf, 0755);
+		buf[k] = '/';
+	}
+	mkdir(buf, 0755);
+}
+
+struct browser_window *c4ix_bw(struct gui_window *gw)
+{
+	return gw->bw;
+}
+
+static struct bwin *bwin_of(int win)
+{
+	struct bwin *b;
+	for (b = bwins; b != NULL; b = b->next)
+		if (b->s.win == win)
+			return b;
 	return NULL;
 }
 
-/* ---- drawing ---- */
+static struct gui_window *front(struct bwin *b)
+{
+	return b->ntabs > 0 ? b->tab[b->front] : NULL;
+}
 
-/* a box of the surface to draw again */
-static void queue_redraw(struct gui_window *gw, int x0, int y0, int x1, int y1)
+static bool in_front(struct gui_window *gw)
+{
+	return gw->b != NULL && front(gw->b) == gw;
+}
+
+/* ---- surfaces (c4ix.h) ---- */
+
+bool surf_init(struct surf *s, int win, int w, int h)
+{
+	memset(s, 0, sizeof(*s));
+	s->nsfb = framebuffer_initialise("ram", w, h, 32);
+	if (s->nsfb == NULL)
+		return false;
+	s->win = win;
+	s->w = w;
+	s->h = h;
+	s->sized = win == 0;
+	surf_lend(s);
+	return true;
+}
+
+void surf_free(struct surf *s)
+{
+	framebuffer_set_surface(NULL);   /* whoever draws names its surface each time */
+	if (s->nsfb != NULL)
+		nsfb_free(s->nsfb);
+	s->nsfb = NULL;
+}
+
+void surf_lend(struct surf *s)
+{
+	uint8_t *ptr;
+	int linelen;
+	if (s->win <= 0)
+		return;
+	nsfb_get_buffer(s->nsfb, &ptr, &linelen);
+	wkapp_surface(s->win, SID, (char *)ptr, s->w, s->h, linelen, 32, NULL);
+}
+
+void surf_queue(struct surf *s, int x0, int y0, int x1, int y1)
 {
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
-	if (x1 > gw->w) x1 = gw->w;
-	if (y1 > gw->h) y1 = gw->h;
+	if (x1 > s->w) x1 = s->w;
+	if (y1 > s->h) y1 = s->h;
 	if (x0 >= x1 || y0 >= y1)
 		return;
-	if (!gw->redraw) {
-		gw->x0 = x0; gw->y0 = y0; gw->x1 = x1; gw->y1 = y1;
-		gw->redraw = true;
+	if (!s->redraw) {
+		s->x0 = x0; s->y0 = y0; s->x1 = x1; s->y1 = y1;
+		s->redraw = true;
 		return;
 	}
-	if (x0 < gw->x0) gw->x0 = x0;
-	if (y0 < gw->y0) gw->y0 = y0;
-	if (x1 > gw->x1) gw->x1 = x1;
-	if (y1 > gw->y1) gw->y1 = y1;
+	if (x0 < s->x0) s->x0 = x0;
+	if (y0 < s->y0) s->y0 = y0;
+	if (x1 > s->x1) s->x1 = x1;
+	if (y1 > s->y1) s->y1 = y1;
+}
+
+bool surf_take_size(struct surf *s)
+{
+	int nw = s->nw, nh = s->nh;
+	s->nw = 0;
+	if (nw < 1 || nh < 1 || (nw == s->w && nh == s->h))
+		return false;
+	if (framebuffer_resize(s->nsfb, nw, nh, 32) == false)
+		return false;
+	s->w = nw;
+	s->h = nh;
+	surf_lend(s);
+	s->redraw = false;
+	surf_queue(s, 0, 0, nw, nh);
+	return true;
+}
+
+bool surf_ready(struct surf *s)
+{
+	return s->win == 0 || (s->win > 0 && s->sized && !s->waiting);
+}
+
+void surf_present(struct surf *s, bool all)
+{
+	int r[4];
+	if (s->win <= 0)
+		return;
+	if (all) {
+		r[0] = 0; r[1] = 0; r[2] = s->w; r[3] = s->h;
+	} else {
+		r[0] = s->x0; r[1] = s->y0; r[2] = s->x1 - s->x0; r[3] = s->y1 - s->y0;
+	}
+	wkapp_present(s->win, SID, WP_ASIS, 1, r);
+	s->waiting = true;
+}
+
+void surf_size_event(struct surf *s, int w, int h)
+{
+	s->sized = true;
+	s->nw = w;
+	s->nh = h;
+	if (w == s->w && h == s->h)
+		s->nw = 0;
+}
+
+/* ---- drawing a page ---- */
+
+/* a box of the page's window to draw again: only the tab in front draws */
+static void queue_redraw(struct gui_window *gw, int x0, int y0, int x1, int y1)
+{
+	if (in_front(gw))
+		surf_queue(&gw->b->s, x0, y0, x1, y1);
 }
 
 static void extents(struct gui_window *gw, int *cw, int *ch)
@@ -279,13 +449,16 @@ static void extents(struct gui_window *gw, int *cw, int *ch)
 	}
 }
 
+static int view_w(struct gui_window *gw) { return gw->b->s.nw != 0 ? gw->b->s.nw : gw->b->s.w; }
+static int view_h(struct gui_window *gw) { return gw->b->s.nw != 0 ? gw->b->s.nh : gw->b->s.h; }
+
 /* the scroll to come: to (x, y) in the page, kept within it */
 static void scroll_to(struct gui_window *gw, int x, int y)
 {
 	int cw, ch;
 	extents(gw, &cw, &ch);
-	if (x > cw - gw->w) x = cw - gw->w;
-	if (y > ch - gw->h) y = ch - gw->h;
+	if (x > cw - view_w(gw)) x = cw - view_w(gw);
+	if (y > ch - view_h(gw)) y = ch - view_h(gw);
 	if (x < 0) x = 0;
 	if (y < 0) y = 0;
 	gw->panx = x - gw->sx;
@@ -297,25 +470,26 @@ static void scroll_by(struct gui_window *gw, int dx, int dy)
 	scroll_to(gw, gw->sx + gw->panx + dx, gw->sy + gw->pany + dy);
 }
 
-/* the scroll bars, as the page and its scroll are: down the side always,
- * across only when the page is wider than the window */
-static void sync_bars(struct gui_window *gw)
+/* the scroll bars, as the page in front and its scroll are: down the side
+ * always, across only when the page is wider than the window */
+static void sync_bars(struct bwin *b)
 {
+	struct gui_window *gw = front(b);
 	int cw, ch, v[2][3], k;
-	if (gw->win == 0)
+	if (b->s.win <= 0 || gw == NULL)
 		return;
 	extents(gw, &cw, &ch);
-	v[0][0] = ch > gw->h ? ch : gw->h;
-	v[0][1] = gw->h;
+	v[0][0] = ch > b->s.h ? ch : b->s.h;
+	v[0][1] = b->s.h;
 	v[0][2] = gw->sy + gw->pany;
-	v[1][0] = cw > gw->w ? cw : 0;
-	v[1][1] = gw->w;
+	v[1][0] = cw > b->s.w ? cw : 0;
+	v[1][1] = b->s.w;
 	v[1][2] = gw->sx + gw->panx;
 	for (k = 0; k < 2; k++) {
-		if (memcmp(v[k], gw->sbar[k], sizeof(v[k])) == 0)
+		if (memcmp(v[k], b->sbar[k], sizeof(v[k])) == 0)
 			continue;
-		memcpy(gw->sbar[k], v[k], sizeof(v[k]));
-		wkapp_scroll(gw->win, k, v[k][0], v[k][1], v[k][2]);
+		memcpy(b->sbar[k], v[k], sizeof(v[k]));
+		wkapp_scroll(b->s.win, k, v[k][0], v[k][1], v[k][2]);
 	}
 }
 
@@ -323,7 +497,8 @@ static void sync_bars(struct gui_window *gw)
  * (fb_pan's way) */
 static void pan(struct gui_window *gw)
 {
-	int w = gw->w, h = gw->h;
+	struct surf *s = &gw->b->s;
+	int w = s->w, h = s->h;
 	int px = gw->panx, py = gw->pany;
 	nsfb_bbox_t src, dst;
 
@@ -332,146 +507,114 @@ static void pan(struct gui_window *gw)
 	if (py >= h || py <= -h || px >= w || px <= -w) {
 		gw->sx += px;
 		gw->sy += py;
-		queue_redraw(gw, 0, 0, w, h);
+		surf_queue(s, 0, 0, w, h);
 		return;
 	}
 	/* what was to be drawn has moved with the rows */
-	if (gw->redraw) {
-		gw->x0 -= px; gw->x1 -= px; gw->y0 -= py; gw->y1 -= py;
-		gw->redraw = false;
-		queue_redraw(gw, gw->x0, gw->y0, gw->x1, gw->y1);
+	if (s->redraw) {
+		s->redraw = false;
+		surf_queue(s, s->x0 - px, s->y0 - py, s->x1 - px, s->y1 - py);
 	}
 	if (py < 0) {
 		src.x0 = 0; src.y0 = 0; src.x1 = w; src.y1 = h + py;
 		dst.x0 = 0; dst.y0 = -py; dst.x1 = w; dst.y1 = h;
-		nsfb_plot_copy(gw->nsfb, &src, gw->nsfb, &dst);
-		queue_redraw(gw, 0, 0, w, -py);
+		nsfb_plot_copy(s->nsfb, &src, s->nsfb, &dst);
+		surf_queue(s, 0, 0, w, -py);
 	} else if (py > 0) {
 		src.x0 = 0; src.y0 = py; src.x1 = w; src.y1 = h;
 		dst.x0 = 0; dst.y0 = 0; dst.x1 = w; dst.y1 = h - py;
-		nsfb_plot_copy(gw->nsfb, &src, gw->nsfb, &dst);
-		queue_redraw(gw, 0, h - py, w, h);
+		nsfb_plot_copy(s->nsfb, &src, s->nsfb, &dst);
+		surf_queue(s, 0, h - py, w, h);
 	}
 	gw->sy += py;
 	if (px < 0) {
 		src.x0 = 0; src.y0 = 0; src.x1 = w + px; src.y1 = h;
 		dst.x0 = -px; dst.y0 = 0; dst.x1 = w; dst.y1 = h;
-		nsfb_plot_copy(gw->nsfb, &src, gw->nsfb, &dst);
-		queue_redraw(gw, 0, 0, -px, h);
+		nsfb_plot_copy(s->nsfb, &src, s->nsfb, &dst);
+		surf_queue(s, 0, 0, -px, h);
 	} else if (px > 0) {
 		src.x0 = px; src.y0 = 0; src.x1 = w; src.y1 = h;
 		dst.x0 = 0; dst.y0 = 0; dst.x1 = w - px; dst.y1 = h;
-		nsfb_plot_copy(gw->nsfb, &src, gw->nsfb, &dst);
-		queue_redraw(gw, w - px, 0, w, h);
+		nsfb_plot_copy(s->nsfb, &src, s->nsfb, &dst);
+		surf_queue(s, w - px, 0, w, h);
 	}
 	gw->sx += px;
 }
 
-/* the surface lent to the desktop again: its memory has moved */
-static void lend(struct gui_window *gw)
-{
-	uint8_t *ptr;
-	int linelen;
-	if (gw->win == 0)
-		return;
-	nsfb_get_buffer(gw->nsfb, &ptr, &linelen);
-	wkapp_surface(gw->win, SID, (char *)ptr, gw->w, gw->h, linelen, 32, NULL);
-}
-
-/* the size the desktop gave, taken */
-static void take_size(struct gui_window *gw)
-{
-	int nw = gw->nw, nh = gw->nh;
-	gw->nw = 0;
-	if (nw < 1 || nh < 1 || (nw == gw->w && nh == gw->h))
-		return;
-	if (framebuffer_resize(gw->nsfb, nw, nh, 32) == false)
-		return;
-	gw->w = nw;
-	gw->h = nh;
-	lend(gw);
-	gw->redraw = false;
-	queue_redraw(gw, 0, 0, nw, nh);
-	scroll_by(gw, 0, 0);
-	browser_window_schedule_reformat(gw->bw);
-}
-
-/* draw what is to be drawn, and present it */
-static void paint(struct gui_window *gw)
+/* draw what is to be drawn of the tab in front, and present it */
+static void paint(struct bwin *b)
 {
 	struct redraw_context ctx = {
 		.interactive = true,
 		.background_images = true,
 		.plot = &fb_plotters
 	};
+	struct gui_window *gw = front(b);
+	struct surf *s = &b->s;
 	struct rect clip;
 	nsfb_bbox_t box;
-	int r[4];
 	bool all = false;
+	int k;
 
-	if (gw->win != 0 && (!gw->sized || gw->waiting))
+	if (gw == NULL || !surf_ready(s))
 		return;
-	if (gw->nw != 0)
-		take_size(gw);
-	framebuffer_set_surface(gw->nsfb);
+	if (s->nw != 0 && surf_take_size(s)) {
+		for (k = 0; k < b->ntabs; k++)
+			browser_window_schedule_reformat(b->tab[k]->bw);
+		scroll_by(gw, 0, 0);
+	}
+	framebuffer_set_surface(s->nsfb);
 	if (gw->panx != 0 || gw->pany != 0) {
 		pan(gw);
 		all = true;
-		sync_bars(gw);
+		sync_bars(b);
 	}
-	if (!gw->redraw)
+	if (!s->redraw)
 		return;
-	box.x0 = gw->x0; box.y0 = gw->y0; box.x1 = gw->x1; box.y1 = gw->y1;
-	nsfb_claim(gw->nsfb, &box);
+	box.x0 = s->x0; box.y0 = s->y0; box.x1 = s->x1; box.y1 = s->y1;
+	nsfb_claim(s->nsfb, &box);
 	clip.x0 = box.x0; clip.y0 = box.y0; clip.x1 = box.x1; clip.y1 = box.y1;
 	browser_window_redraw(gw->bw, -gw->sx, -gw->sy, &clip, &ctx);
 	if (gw->caret) {
 		nsfb_bbox_t line;
 		nsfb_plot_pen_t pen;
-		nsfb_plot_set_clip(gw->nsfb, &box);
+		nsfb_plot_set_clip(s->nsfb, &box);
 		line.x0 = line.x1 = gw->cx - gw->sx;
 		line.y0 = gw->cy - gw->sy;
 		line.y1 = line.y0 + gw->ch;
 		pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
 		pen.stroke_width = 1;
 		pen.stroke_colour = 0xFF0000FF;
-		nsfb_plot_line(gw->nsfb, &line, &pen);
+		nsfb_plot_line(s->nsfb, &line, &pen);
 	}
-	nsfb_update(gw->nsfb, &box);
-	gw->redraw = false;
-	if (gw->win == 0)
-		return;
-	if (all) {
-		r[0] = 0; r[1] = 0; r[2] = gw->w; r[3] = gw->h;
-	} else {
-		r[0] = box.x0; r[1] = box.y0; r[2] = box.x1 - box.x0; r[3] = box.y1 - box.y0;
-	}
-	wkapp_present(gw->win, SID, WP_ASIS, 1, r);
-	gw->waiting = true;
+	nsfb_update(s->nsfb, &box);
+	surf_present(s, all);
+	s->redraw = false;
 }
 
-static bool pending(struct gui_window *gw)
+static bool pending(struct bwin *b)
 {
-	return gw->redraw || gw->panx != 0 || gw->pany != 0 || gw->nw != 0;
+	struct gui_window *gw = front(b);
+	return b->s.redraw || b->s.nw != 0 || (gw != NULL && (gw->panx != 0 || gw->pany != 0));
 }
 
 /* the page as a binary PPM (-s) */
-static void write_shot(struct gui_window *gw, const char *path)
+static void write_shot(struct surf *s, const char *path)
 {
 	uint8_t *ptr;
 	int linelen, x, y;
 	uint32_t v;
 	FILE *f;
 
-	nsfb_get_buffer(gw->nsfb, &ptr, &linelen);
+	nsfb_get_buffer(s->nsfb, &ptr, &linelen);
 	f = fopen(path, "wb");
 	if (f == NULL) {
 		fprintf(stderr, "can't write %s\n", path);
 		return;
 	}
-	fprintf(f, "P6\n%d %d\n255\n", gw->w, gw->h);
-	for (y = 0; y < gw->h; y++) {
-		for (x = 0; x < gw->w; x++) {
+	fprintf(f, "P6\n%d %d\n255\n", s->w, s->h);
+	for (y = 0; y < s->h; y++) {
+		for (x = 0; x < s->w; x++) {
 			uint8_t rgb[3];
 			v = ((uint32_t *)(ptr + y * linelen))[x];
 			rgb[0] = (v >> 16) & 0xff; rgb[1] = (v >> 8) & 0xff; rgb[2] = v & 0xff;
@@ -479,128 +622,257 @@ static void write_shot(struct gui_window *gw, const char *path)
 		}
 	}
 	fclose(f);
-	fprintf(stderr, "netsurf: %dx%d shot written to %s\n", gw->w, gw->h, path);
+	fprintf(stderr, "netsurf: %dx%d shot written to %s\n", s->w, s->h, path);
 }
 
-/* ---- the toolbar, menus and status ---- */
-
-static void set_status_text(struct gui_window *gw, const char *text)
+/* every page laid out again and drawn (Settings changed) */
+void c4ix_redraw_all(void)
 {
-	if (gw->win == 0 || text == NULL)
+	struct bwin *b;
+	int k;
+	for (b = bwins; b != NULL; b = b->next) {
+		for (k = 0; k < b->ntabs; k++)
+			browser_window_schedule_reformat(b->tab[k]->bw);
+		surf_queue(&b->s, 0, 0, b->s.w, b->s.h);
+	}
+}
+
+/* ---- the toolbar, tabs, menus and status ---- */
+
+static void show_status(struct bwin *b, const char *text)
+{
+	if (b->s.win <= 0 || text == NULL)
 		return;
-	if (gw->status != NULL && strcmp(gw->status, text) == 0)
+	if (b->status != NULL && strcmp(b->status, text) == 0)
+		return;
+	free(b->status);
+	b->status = strdup(text);
+	wkapp_widget(b->s.win, W_STATUS, WW_STATUS, 2, 0, 0, 1, (char *)text);
+}
+
+void c4ix_set_status(struct gui_window *gw, const char *text)
+{
+	if (text == NULL)
 		return;
 	free(gw->status);
 	gw->status = strdup(text);
-	wkapp_widget(gw->win, W_STATUS, WW_STATUS, 2, 0, 0, 1, (char *)text);
+	if (in_front(gw))
+		show_status(gw->b, text);
 }
 
-/* Back, Forward and Reload or Stop, greyed or not as the page is */
-static void sync_buttons(struct gui_window *gw)
+/* Back, Forward and Reload or Stop, greyed or not as the page in front is */
+static void sync_buttons(struct bwin *b)
 {
-	int b, f;
-	if (gw->win == 0)
+	struct gui_window *gw = front(b);
+	int bk, f, t;
+	if (b->s.win <= 0 || gw == NULL)
 		return;
-	b = browser_window_back_available(gw->bw);
+	bk = browser_window_back_available(gw->bw);
 	f = browser_window_forward_available(gw->bw);
-	if (b != gw->back) {
-		gw->back = b;
-		wkapp_widget(gw->win, W_BACK, WW_BUTTON, 0, b ? 0 : WWF_GREY, WIC_BACK, 0, "Back");
-		wkapp_itemset(gw->win, MI_NAV, MI_BACK, b ? 0 : WI_GREY);
+	t = gw->throbbing;
+	if (bk != b->back) {
+		b->back = bk;
+		wkapp_widget(b->s.win, W_BACK, WW_BUTTON, 0, bk ? 0 : WWF_GREY, WIC_BACK, 0, "Back");
+		wkapp_itemset(b->s.win, MI_NAV, MI_BACK, bk ? 0 : WI_GREY);
 	}
-	if (f != gw->forward) {
-		gw->forward = f;
-		wkapp_widget(gw->win, W_FORWARD, WW_BUTTON, 0, f ? 0 : WWF_GREY, WIC_FORWARD, 0, "Forward");
-		wkapp_itemset(gw->win, MI_NAV, MI_FORWARD, f ? 0 : WI_GREY);
+	if (f != b->forward) {
+		b->forward = f;
+		wkapp_widget(b->s.win, W_FORWARD, WW_BUTTON, 0, f ? 0 : WWF_GREY, WIC_FORWARD, 0, "Forward");
+		wkapp_itemset(b->s.win, MI_NAV, MI_FORWARD, f ? 0 : WI_GREY);
+	}
+	if (t != b->throb) {
+		b->throb = t;
+		wkapp_widget(b->s.win, W_RELOAD, WW_BUTTON, 0, 0, t ? WIC_STOP : WIC_RELOAD, 0, t ? "Stop" : "Reload");
+		wkapp_widget(b->s.win, W_THROB, WW_THROBBER, 0, 0, t ? 1 : 0, 0, "");
+		wkapp_itemset(b->s.win, MI_VIEW, MI_STOP, t ? 0 : WI_GREY);
 	}
 }
 
-static void sync_throbber(struct gui_window *gw)
+/* the tabs' row, once there are two; the window's title, the page in front's */
+static void sync_tabs(struct bwin *b)
 {
-	if (gw->win == 0)
+	char buf[MAX_TABS * 34 + 1], *t;
+	struct gui_window *gw = front(b);
+	int k, n = 0;
+	if (b->s.win <= 0)
 		return;
-	wkapp_widget(gw->win, W_RELOAD, WW_BUTTON, 0, 0,
-		     gw->throbbing ? WIC_STOP : WIC_RELOAD, 0, gw->throbbing ? "Stop" : "Reload");
-	wkapp_widget(gw->win, W_THROB, WW_THROBBER, 0, 0, gw->throbbing ? 1 : 0, 0, "");
-	wkapp_itemset(gw->win, MI_VIEW, MI_STOP, gw->throbbing ? 0 : WI_GREY);
+	if (gw != NULL) {
+		snprintf(buf, sizeof(buf), "%s - NetSurf", gw->title != NULL ? gw->title : "NetSurf");
+		wkapp_title(b->s.win, buf);
+	}
+	buf[0] = '\0';
+	for (k = 0; k < b->ntabs; k++) {
+		const char *title = b->tab[k]->title != NULL ? b->tab[k]->title : "New Tab";
+		int len = strlen(title);
+		if (len > 30) len = 30;
+		memcpy(buf + n, title, len);
+		n += len;
+		buf[n++] = k + 1 < b->ntabs ? '\n' : '\0';
+	}
+	buf[n] = '\0';
+	if (b->ntabs < 2)
+		buf[0] = '\0';
+	t = b->tabtext;
+	if (t != NULL && strcmp(t, buf) == 0)
+		return;
+	free(b->tabtext);
+	b->tabtext = strdup(buf);
+	if (b->ntabs < 2)
+		wkapp_widget(b->s.win, W_TABS, 0, 1, 0, 0, 0, "");
+	else
+		wkapp_widget(b->s.win, W_TABS, WW_TABS, 1, 0, b->front, 1, buf);
 }
 
-static void open_chrome(struct gui_window *gw)
+static void show_url(struct gui_window *gw)
 {
-	int m, k, item[N_MENUS];
-	for (m = 0; m < N_MENUS; m++) {
-		wkapp_menu(gw->win, m, (char *)menu_titles[m]);
-		item[m] = 0;
+	nsurl *u;
+	if (!in_front(gw) || gw->b->s.win <= 0)
+		return;
+	if (browser_window_get_url(gw->bw, true, &u) == NSERROR_OK) {
+		wkapp_widget(gw->b->s.win, W_URL, WW_FIELD, 0, 0, 0, 1, (char *)nsurl_access(u));
+		nsurl_unref(u);
 	}
-	for (k = 0; k < N_ITEMS; k++) {
-		m = menu_items[k].menu;
-		wkapp_item(gw->win, m, 0, (char *)menu_items[k].label);
-		item[m]++;
+}
+
+/* tab K to the front: the toolbar, field, status and bars are its */
+static void to_front(struct bwin *b, int k)
+{
+	struct gui_window *gw;
+	if (k < 0 || k >= b->ntabs)
+		return;
+	b->front = k;
+	gw = b->tab[k];
+	/* its scroll came while it was behind: no rows to move */
+	gw->sx += gw->panx;
+	gw->sy += gw->pany;
+	gw->panx = gw->pany = 0;
+	scroll_by(gw, 0, 0);
+	b->s.redraw = false;
+	surf_queue(&b->s, 0, 0, b->s.w, b->s.h);
+	free(b->tabtext);
+	b->tabtext = NULL;
+	sync_tabs(b);
+	show_url(gw);
+	show_status(b, gw->status != NULL ? gw->status : "");
+	sync_buttons(b);
+	sync_bars(b);
+	if (b->pointer != P_ARROW) {
+		b->pointer = P_ARROW;
+		wkapp_pointer(b->s.win, P_ARROW);
 	}
-	gw->back = gw->forward = -1;
-	sync_buttons(gw);
-	wkapp_widget(gw->win, W_HOME, WW_BUTTON, 0, 0, WIC_HOME, 0, "Home");
-	wkapp_widget(gw->win, W_URL, WW_FIELD, 0, 0, 0, 1, "");
-	sync_throbber(gw);
-	set_status_text(gw, "");
-	gw->sbar[0][0] = gw->sbar[1][0] = -1;
-	sync_bars(gw);
+}
+
+static void open_chrome(struct bwin *b)
+{
+	int m, k;
+	for (m = 0; m < N_MENUS; m++)
+		wkapp_menu(b->s.win, m, (char *)menu_titles[m]);
+	for (k = 0; k < N_ITEMS; k++)
+		wkapp_item(b->s.win, menu_items[k].menu, 0, (char *)menu_items[k].label);
+	b->back = b->forward = b->throb = -1;
+	wkapp_widget(b->s.win, W_BACK, WW_BUTTON, 0, 0, WIC_BACK, 0, "Back");
+	wkapp_widget(b->s.win, W_FORWARD, WW_BUTTON, 0, 0, WIC_FORWARD, 0, "Forward");
+	wkapp_widget(b->s.win, W_RELOAD, WW_BUTTON, 0, 0, WIC_RELOAD, 0, "Reload");
+	wkapp_widget(b->s.win, W_HOME, WW_BUTTON, 0, 0, WIC_HOME, 0, "Home");
+	wkapp_widget(b->s.win, W_URL, WW_FIELD, 0, 0, 0, 1, "");
+	wkapp_widget(b->s.win, W_THROB, WW_THROBBER, 0, 0, 0, 0, "");
+	show_status(b, "");
+	b->sbar[0][0] = b->sbar[1][0] = -1;
+	wkapp_scroll(b->s.win, 0, b->s.h, b->s.h, 0);
 }
 
 /* ---- commands ---- */
 
-static nserror new_window(const char *u)
+static nserror create(const char *u, struct gui_window *beside, bool tab, bool foreground)
 {
 	struct browser_window *bw;
 	nsurl *url;
 	nserror ret = nsurl_create(u, &url);
 	if (ret != NSERROR_OK)
 		return ret;
-	ret = browser_window_create(BW_CREATE_HISTORY, url, NULL, NULL, &bw);
+	ret = browser_window_create(BW_CREATE_HISTORY | (tab ? BW_CREATE_TAB : 0) |
+				    (foreground ? BW_CREATE_FOREGROUND : 0),
+				    url, NULL, beside != NULL ? beside->bw : NULL, &bw);
 	nsurl_unref(url);
 	return ret;
 }
 
-static void go(struct gui_window *gw, const char *text)
+void c4ix_new_window(const char *u)
+{
+	create(u, NULL, false, true);
+}
+
+void c4ix_navigate(struct gui_window *gw, const char *text)
 {
 	nsurl *url;
 	nserror ret = search_web_omni(text, SEARCH_WEB_OMNI_NONE, &url);
 	if (ret != NSERROR_OK)
 		ret = nsurl_create(text, &url);
 	if (ret != NSERROR_OK) {
-		set_status_text(gw, messages_get_errorcode(ret));
+		c4ix_set_status(gw, messages_get_errorcode(ret));
 		return;
 	}
 	browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
 	nsurl_unref(url);
 }
 
+/* Save As: the file box, starting at the downloads folder with the
+ * page's or link's name; its answer is the download's path (D_SAVE) */
+static nsurl *save_url;
+static void save_as(struct gui_window *gw, nsurl *url)
+{
+	char *dir = c4ix_downloads_dir(), *leaf = NULL, buf[700];
+	if (save_url != NULL)
+		nsurl_unref(save_url);
+	save_url = nsurl_ref(url);
+	if (nsurl_nice(url, &leaf, false) != NSERROR_OK)
+		leaf = NULL;
+	snprintf(buf, sizeof(buf), "*\n%s/%s", dir != NULL ? dir : "/tmp", leaf != NULL ? leaf : "download");
+	free(leaf);
+	free(dir);
+	wkapp_dialog(gw->b->s.win, D_SAVE, WD_FILE, WDF_SAVE, buf);
+}
+
 static void command(struct gui_window *gw, enum cmd c)
 {
+	struct bwin *b = gw->b;
+	nsurl *u;
 	char *t;
+	int k;
 	switch (c) {
-	case C_NEWWIN: new_window(home_url()); break;
+	case C_NEWWIN: c4ix_new_window(home_url()); break;
+	case C_NEWTAB: create(home_url(), gw, true, true); break;
 	case C_OPENFILE:
 		t = getenv("HOME");
 		if (t == NULL || t[0] == '\0') t = "/";
 		{
 			char buf[600];
 			snprintf(buf, sizeof(buf), "Pages (*.html)|*.html|All (*)|*\n%s/", t);
-			wkapp_dialog(gw->win, D_OPEN, WD_FILE, 0, buf);
-			wkapp_flush();
+			wkapp_dialog(b->s.win, D_OPEN, WD_FILE, 0, buf);
 		}
 		break;
 	case C_OPENLOC:
 		/* the field empty, given the keys, for a location typed; Esc
 		 * puts the page's back (widget()) */
-		wkapp_widget(gw->win, W_URL, WW_FIELD, 0, WWF_KEYS, 0, 1, "");
+		wkapp_widget(b->s.win, W_URL, WW_FIELD, 0, WWF_KEYS, 0, 1, "");
 		break;
-	case C_CLOSE: browser_window_destroy(gw->bw); break;
+	case C_SAVEPAGE:
+		if (browser_window_get_url(gw->bw, false, &u) == NSERROR_OK) {
+			save_as(gw, u);
+			nsurl_unref(u);
+		}
+		break;
+	case C_CLOSETAB: browser_window_destroy(gw->bw); break;
+	case C_CLOSE:
+		for (k = b->ntabs - 1; k >= 0; k--)
+			browser_window_destroy(b->tab[k]->bw);
+		break;
 	case C_QUIT: quitting = true; break;
 	case C_CUT: browser_window_key_press(gw->bw, NS_KEY_CUT_SELECTION); break;
 	case C_COPY: browser_window_key_press(gw->bw, NS_KEY_COPY_SELECTION); break;
-	case C_PASTE: wkapp_paste(gw->win); break;
+	case C_PASTE: wkapp_paste(b->s.win); break;
 	case C_SELALL: browser_window_key_press(gw->bw, NS_KEY_SELECT_ALL); break;
+	case C_SETTINGS: prefs_open(b->s.win); break;
 	case C_RELOAD: browser_window_reload(gw->bw, true); break;
 	case C_STOP: browser_window_stop(gw->bw); break;
 	case C_ZIN: browser_window_set_scale(gw->bw, 0.1, false); break;
@@ -614,28 +886,51 @@ static void command(struct gui_window *gw, enum cmd c)
 		if (browser_window_forward_available(gw->bw))
 			browser_window_history_forward(gw->bw, false);
 		break;
-	case C_HOME: go(gw, home_url()); break;
-	case C_ABOUT: go(gw, "about:credits"); break;
-	case C_LICENCE: go(gw, "about:licence"); break;
-	case C_WELCOME: go(gw, "about:welcome"); break;
+	case C_HOME: c4ix_navigate(gw, home_url()); break;
+	case C_LOCALHIST: corewin_open(CW_LOCAL, gw); break;
+	case C_GLOBALHIST: corewin_open(CW_GLOBAL, gw); break;
+	case C_ADDBOOK:
+		if (browser_window_get_url(gw->bw, false, &u) == NSERROR_OK) {
+			hotlist_add_url(u);
+			c4ix_set_status(gw, "Bookmarked");
+			nsurl_unref(u);
+		}
+		break;
+	case C_BOOKMARKS: corewin_open(CW_HOTLIST, gw); break;
+	case C_DOWNLOADS: download_open_window(); break;
+	case C_COOKIES: corewin_open(CW_COOKIES, gw); break;
+	case C_ABOUT: c4ix_navigate(gw, "about:credits"); break;
+	case C_LICENCE: c4ix_navigate(gw, "about:licence"); break;
+	case C_WELCOME: c4ix_navigate(gw, "about:welcome"); break;
+	case C_LINKTAB:
+		if (b->link != NULL)
+			create(nsurl_access(b->link), gw, true, false);
+		break;
 	case C_LINKWIN:
-		if (gw->link != NULL)
-			new_window(nsurl_access(gw->link));
+		if (b->link != NULL)
+			c4ix_new_window(nsurl_access(b->link));
+		break;
+	case C_LINKSAVE:
+		if (b->link != NULL)
+			save_as(gw, b->link);
 		break;
 	case C_LINKCOPY:
-		if (gw->link != NULL)
-			wkapp_copy((char *)nsurl_access(gw->link), (int)nsurl_length(gw->link));
+		if (b->link != NULL)
+			wkapp_copy((char *)nsurl_access(b->link), (int)nsurl_length(b->link));
 		break;
 	default: break;
 	}
 }
 
-static void menu_picked(struct gui_window *gw, int menu, int item)
+static void menu_picked(struct bwin *b, int menu, int item)
 {
+	struct gui_window *gw = front(b);
 	int k, n = 0;
+	if (gw == NULL)
+		return;
 	if (menu == 200) {   /* the pop-up menu (winkit's WK_POPUP) */
 		if (item >= 0 && item < POP_MAX)
-			command(gw, gw->pop[item]);
+			command(gw, b->pop[item]);
 		return;
 	}
 	for (k = 0; k < N_ITEMS; k++) {
@@ -651,21 +946,24 @@ static void menu_picked(struct gui_window *gw, int menu, int item)
 /* the right button's menu: the link's, and the page's */
 static void popup(struct gui_window *gw, int x, int y)
 {
+	struct bwin *b = gw->b;
 	struct browser_window_features f;
-	char items[256];
+	char items[400];
 	int n = 0;
 
 	memset(&f, 0, sizeof(f));
 	browser_window_get_features(gw->bw, x + gw->sx, y + gw->sy, &f);
-	if (gw->link != NULL) {
-		nsurl_unref(gw->link);
-		gw->link = NULL;
+	if (b->link != NULL) {
+		nsurl_unref(b->link);
+		b->link = NULL;
 	}
 	items[0] = '\0';
-#define POP(label, c) do { strcat(items, label "\n"); gw->pop[n++] = (c); } while (0)
+#define POP(label, c) do { strcat(items, label "\n"); b->pop[n++] = (c); } while (0)
 	if (f.link != NULL) {
-		gw->link = nsurl_ref(f.link);
+		b->link = nsurl_ref(f.link);
+		POP("Open Link in New Tab", C_LINKTAB);
 		POP("Open Link in New Window", C_LINKWIN);
+		POP("Save Link As...", C_LINKSAVE);
 		POP("Copy Link", C_LINKCOPY);
 		POP("-", C_NONE);
 	}
@@ -676,7 +974,7 @@ static void popup(struct gui_window *gw, int x, int y)
 	POP("Copy", C_COPY);
 #undef POP
 	items[strlen(items) - 1] = '\0';
-	wkapp_popup(gw->win, x, y, items);
+	wkapp_popup(b->s.win, x, y, items);
 }
 
 /* ---- input ---- */
@@ -702,11 +1000,12 @@ static void mouse(struct gui_window *gw, int kind, int x, int y, int b, int mods
 			return;
 		}
 		if (b == 1) {
+			/* the middle button: a link in a new tab, behind */
 			struct browser_window_features f;
 			memset(&f, 0, sizeof(f));
 			browser_window_get_features(gw->bw, px, py, &f);
 			if (f.link != NULL) {
-				new_window(nsurl_access(f.link));
+				create(nsurl_access(f.link), gw, true, false);
 				return;
 			}
 		}
@@ -749,31 +1048,69 @@ static void mouse(struct gui_window *gw, int kind, int x, int y, int b, int mods
 	}
 }
 
+/* a key as NetSurf's: its editing and moving keys, or a character */
+int c4ix_nskey(int code, int ch, int mods)
+{
+	bool ctrl = (mods & M_CTRL) != 0, shift = (mods & M_SHIFT) != 0;
+	switch (code) {
+	case K_BACK: return ctrl ? NS_KEY_DELETE_WORD_LEFT : NS_KEY_DELETE_LEFT;
+	case K_DEL: return ctrl ? NS_KEY_DELETE_WORD_RIGHT : NS_KEY_DELETE_RIGHT;
+	case K_TAB: return shift ? NS_KEY_SHIFT_TAB : NS_KEY_TAB;
+	case K_ENTER: return NS_KEY_CR;
+	case K_ESC: return NS_KEY_ESCAPE;
+	case K_LEFT: return ctrl ? NS_KEY_WORD_LEFT : NS_KEY_LEFT;
+	case K_RIGHT: return ctrl ? NS_KEY_WORD_RIGHT : NS_KEY_RIGHT;
+	case K_UP: return NS_KEY_UP;
+	case K_DOWN: return NS_KEY_DOWN;
+	case K_PGUP: return NS_KEY_PAGE_UP;
+	case K_PGDN: return NS_KEY_PAGE_DOWN;
+	case K_HOME: return ctrl ? NS_KEY_TEXT_START : NS_KEY_LINE_START;
+	case K_END: return ctrl ? NS_KEY_TEXT_END : NS_KEY_LINE_END;
+	default: break;
+	}
+	if (!ctrl && ch >= 32 && ch != 127)
+		return ch;
+	return -1;
+}
+
 /* a key: the window's shortcuts first, then the page's keys; the
  * page's moving keys scroll the window when the page has no use for
  * them */
 static void key(struct gui_window *gw, int code, int ch, int mods)
 {
+	struct bwin *b = gw->b;
 	bool ctrl = (mods & M_CTRL) != 0, shift = (mods & M_SHIFT) != 0, alt = (mods & M_ALT) != 0;
-	int k = -1, step = 40;
+	int k, step = 40, page = b->s.h - 40;
 
 	if (ctrl && !alt) {
 		switch (code) {
 		case 'N': command(gw, C_NEWWIN); return;
+		case 'T': command(gw, C_NEWTAB); return;
 		case 'O': command(gw, C_OPENFILE); return;
 		case 'L': command(gw, C_OPENLOC); return;
-		case 'W': command(gw, C_CLOSE); return;
+		case 'S': command(gw, C_SAVEPAGE); return;
+		case 'W': command(gw, shift ? C_CLOSE : C_CLOSETAB); return;
 		case 'Q': command(gw, C_QUIT); return;
 		case 'X': command(gw, C_CUT); return;
 		case 'C': command(gw, C_COPY); return;
 		case 'V': command(gw, C_PASTE); return;
 		case 'A': command(gw, C_SELALL); return;
 		case 'R': command(gw, C_RELOAD); return;
+		case 'H': command(gw, C_GLOBALHIST); return;
+		case 'D': command(gw, C_ADDBOOK); return;
+		case 'B': command(gw, C_BOOKMARKS); return;
+		case 'J': command(gw, C_DOWNLOADS); return;
 		case 'Z': browser_window_key_press(gw->bw, shift ? NS_KEY_REDO : NS_KEY_UNDO); return;
 		case 'Y': browser_window_key_press(gw->bw, NS_KEY_REDO); return;
 		case K_EQUALS: case K_PLUS: command(gw, C_ZIN); return;
 		case K_DASH: case K_MINUS: command(gw, C_ZOUT); return;
 		case K_0: command(gw, C_ZNORM); return;
+		case K_TAB: case K_PGDN: case K_PGUP:
+			/* the next tab, or the one before */
+			if (b->ntabs > 1)
+				to_front(b, (b->front + ((code == K_PGUP || (code == K_TAB && shift)) ? b->ntabs - 1 : 1)) % b->ntabs);
+			return;
+		case K_F4: command(gw, C_CLOSETAB); return;
 		default: break;
 		}
 	}
@@ -785,63 +1122,43 @@ static void key(struct gui_window *gw, int code, int ch, int mods)
 		default: return;   /* the desktop's */
 		}
 	}
-	switch (code) {
-	case K_F5: command(gw, C_RELOAD); return;
-	case K_BACK: k = ctrl ? NS_KEY_DELETE_WORD_LEFT : NS_KEY_DELETE_LEFT; break;
-	case K_DEL: k = ctrl ? NS_KEY_DELETE_WORD_RIGHT : NS_KEY_DELETE_RIGHT; break;
-	case K_TAB: k = shift ? NS_KEY_SHIFT_TAB : NS_KEY_TAB; break;
-	case K_ENTER: k = NS_KEY_CR; break;
-	case K_ESC:
-		if (!browser_window_key_press(gw->bw, NS_KEY_ESCAPE) && gw->throbbing)
-			command(gw, C_STOP);
+	if (code == K_F5) {
+		command(gw, C_RELOAD);
 		return;
-	case K_LEFT:
-		if (!browser_window_key_press(gw->bw, ctrl ? NS_KEY_WORD_LEFT : NS_KEY_LEFT))
-			scroll_by(gw, -step, 0);
-		return;
-	case K_RIGHT:
-		if (!browser_window_key_press(gw->bw, ctrl ? NS_KEY_WORD_RIGHT : NS_KEY_RIGHT))
-			scroll_by(gw, step, 0);
-		return;
-	case K_UP:
-		if (!browser_window_key_press(gw->bw, NS_KEY_UP))
-			scroll_by(gw, 0, -step);
-		return;
-	case K_DOWN:
-		if (!browser_window_key_press(gw->bw, NS_KEY_DOWN))
-			scroll_by(gw, 0, step);
-		return;
-	case K_PGUP:
-		if (!browser_window_key_press(gw->bw, NS_KEY_PAGE_UP))
-			scroll_by(gw, 0, -(gw->h - step));
-		return;
-	case K_PGDN:
-		if (!browser_window_key_press(gw->bw, NS_KEY_PAGE_DOWN))
-			scroll_by(gw, 0, gw->h - step);
-		return;
-	case K_HOME:
-		if (!browser_window_key_press(gw->bw, ctrl ? NS_KEY_TEXT_START : NS_KEY_LINE_START))
-			scroll_to(gw, 0, 0);
-		return;
-	case K_END:
-		if (!browser_window_key_press(gw->bw, ctrl ? NS_KEY_TEXT_END : NS_KEY_LINE_END))
-			scroll_to(gw, 0, INT_MAX / 2);
-		return;
-	default:
-		break;
 	}
-	if (k < 0 && !ctrl && ch >= 32 && ch != 127)
-		k = ch;
+	k = c4ix_nskey(code, ch, mods);
 	if (k < 0)
 		return;
-	if (!browser_window_key_press(gw->bw, k) && k == ' ')
-		scroll_by(gw, 0, shift ? -(gw->h - step) : gw->h - step);
+	if (browser_window_key_press(gw->bw, k))
+		return;
+	switch (k) {
+	case NS_KEY_ESCAPE: if (gw->throbbing) command(gw, C_STOP); break;
+	case NS_KEY_LEFT: case NS_KEY_WORD_LEFT: scroll_by(gw, -step, 0); break;
+	case NS_KEY_RIGHT: case NS_KEY_WORD_RIGHT: scroll_by(gw, step, 0); break;
+	case NS_KEY_UP: scroll_by(gw, 0, -step); break;
+	case NS_KEY_DOWN: scroll_by(gw, 0, step); break;
+	case NS_KEY_PAGE_UP: scroll_by(gw, 0, -page); break;
+	case NS_KEY_PAGE_DOWN: scroll_by(gw, 0, page); break;
+	case NS_KEY_LINE_START: case NS_KEY_TEXT_START: scroll_to(gw, 0, 0); break;
+	case NS_KEY_LINE_END: case NS_KEY_TEXT_END: scroll_to(gw, 0, INT_MAX / 2); break;
+	case ' ': scroll_by(gw, 0, shift ? -page : page); break;
+	default: break;
+	}
 }
 
-static void widget(struct gui_window *gw, int id, int what, const char *text)
+static void widget(struct bwin *b, int id, int what, int value, const char *text)
 {
-	nsurl *u;
-	if (what == WV_PRESS) {
+	struct gui_window *gw = front(b);
+	if (gw == NULL)
+		return;
+	if (id == W_TABS) {
+		if (what == WV_TAB)
+			to_front(b, value);
+		else if (what == WV_TABCLOSE && value >= 0 && value < b->ntabs)
+			browser_window_destroy(b->tab[value]->bw);
+		else if (what == WV_TABNEW)
+			command(gw, C_NEWTAB);
+	} else if (what == WV_PRESS) {
 		switch (id) {
 		case W_BACK: command(gw, C_BACK); break;
 		case W_FORWARD: command(gw, C_FORWARD); break;
@@ -851,13 +1168,29 @@ static void widget(struct gui_window *gw, int id, int what, const char *text)
 		}
 	} else if (id == W_URL && what == WV_ENTER) {
 		if (text[0] != '\0')
-			go(gw, text);
+			c4ix_navigate(gw, text);
 	} else if (id == W_URL && what == WV_ESCAPE) {
-		/* the field as the page is */
-		if (browser_window_get_url(gw->bw, true, &u) == NSERROR_OK) {
-			wkapp_widget(gw->win, W_URL, WW_FIELD, 0, 0, 0, 1, (char *)nsurl_access(u));
-			nsurl_unref(u);
-		}
+		show_url(gw);   /* the field as the page is */
+	}
+}
+
+static void dialog(struct bwin *b, int id, int result, char *text)
+{
+	struct gui_window *gw = front(b);
+	char buf[WKAPP_REC_MAX + 8];
+	if (id == D_SETTINGS) {
+		prefs_answer(result, text);
+		return;
+	}
+	if (gw == NULL || result != D_YES || text[0] == '\0')
+		return;
+	if (id == D_OPEN) {
+		snprintf(buf, sizeof(buf), "file://%s", text);
+		c4ix_navigate(gw, buf);
+	} else if (id == D_SAVE && save_url != NULL) {
+		free(download_save_as);
+		download_save_as = strdup(text);
+		browser_window_navigate(gw->bw, save_url, NULL, BW_NAVIGATE_DOWNLOAD, NULL, NULL, NULL);
 	}
 }
 
@@ -865,24 +1198,27 @@ static void widget(struct gui_window *gw, int id, int what, const char *text)
 static bool events(void)
 {
 	int ev[8], k;
+	struct bwin *b;
 	struct gui_window *gw;
 
 	while ((k = wkapp_poll(ev, evtext, sizeof(evtext))) != 0) {
 		if (k < 0)
 			return false;
-		gw = window_of(ev[0]);
+		b = bwin_of(ev[0]);
+		if (b == NULL) {
+			if (!download_event(k, ev, evtext))
+				corewin_event(k, ev, evtext);
+			continue;
+		}
+		gw = front(b);
 		if (gw == NULL)
 			continue;
 		switch (k) {
 		case WE_SIZE:
-			gw->sized = true;
-			gw->nw = ev[1];
-			gw->nh = ev[2];
-			if (gw->nw == gw->w && gw->nh == gw->h)
-				gw->nw = 0;
+			surf_size_event(&b->s, ev[1], ev[2]);
 			break;
 		case WE_READ:
-			gw->waiting = false;
+			b->s.waiting = false;
 			break;
 		case WE_MOUSE:
 			mouse(gw, ev[1], ev[2], ev[3], ev[4], ev[6]);
@@ -896,7 +1232,7 @@ static bool events(void)
 				key(gw, ev[2], ev[3], ev[4]);
 			break;
 		case WE_MENU:
-			menu_picked(gw, ev[1], ev[2]);
+			menu_picked(b, ev[1], ev[2]);
 			break;
 		case WE_PASTE:
 			free(clip);
@@ -905,7 +1241,7 @@ static bool events(void)
 			browser_window_key_press(gw->bw, NS_KEY_PASTE);
 			break;
 		case WE_WIDGET:
-			widget(gw, ev[1], ev[2], evtext);
+			widget(b, ev[1], ev[2], ev[3], evtext);
 			break;
 		case WE_SCROLL:
 			if (ev[1] == 0)
@@ -914,18 +1250,14 @@ static bool events(void)
 				scroll_to(gw, ev[2], gw->sy + gw->pany);
 			break;
 		case WE_DIALOG:
-			if (ev[1] == D_OPEN && ev[2] == D_YES && evtext[0] != '\0') {
-				char buf[WKAPP_REC_MAX + 8];
-				snprintf(buf, sizeof(buf), "file://%s", evtext);
-				go(gw, buf);
-			}
+			dialog(b, ev[1], ev[2], evtext);
 			break;
 		case WE_CLOSE:
-			browser_window_destroy(gw->bw);
+			command(gw, C_CLOSE);
 			break;
 		case WE_GONE:
-			gw->win = -gw->win;   /* nothing more goes to it */
-			browser_window_destroy(gw->bw);
+			b->s.win = -b->s.win;   /* nothing more goes to it */
+			command(gw, C_CLOSE);
 			break;
 		default:
 			break;
@@ -938,27 +1270,32 @@ static bool events(void)
 
 static void run(void)
 {
-	struct gui_window *gw;
+	struct bwin *b;
 	int t;
 	bool more;
 
-	while (!quitting && window_list != NULL) {
-		if (desktop && !events())
+	while (!quitting && bwins != NULL) {
+		if (c4ix_desktop && !events())
 			break;
 		t = schedule_run();
 		more = false;
-		for (gw = window_list; gw != NULL; gw = gw->next) {
-			paint(gw);
-			if (pending(gw) && !(gw->win != 0 && (gw->waiting || !gw->sized)))
+		for (b = bwins; b != NULL; b = b->next) {
+			paint(b);
+			if (pending(b) && surf_ready(&b->s))
+				more = true;
+		}
+		if (c4ix_desktop) {
+			download_paint();
+			if (corewin_paint())
 				more = true;
 		}
 		if (shot_file != NULL && shot_ready && !more && (t < 0 || t > 1000)) {
-			write_shot(window_list, shot_file);
+			write_shot(&bwins->s, shot_file);
 			break;
 		}
 		if (more)
 			t = 0;
-		if (desktop) {
+		if (c4ix_desktop) {
 			struct pollfd p;
 			wkapp_flush();
 			p.fd = wkapp_fd();
@@ -973,68 +1310,112 @@ static void run(void)
 
 /* ---- NetSurf's tables ---- */
 
+static struct bwin *bwin_new(void)
+{
+	struct bwin *b = calloc(1, sizeof(struct bwin));
+	int win = 0;
+	if (b == NULL)
+		return NULL;
+	if (c4ix_desktop) {
+		win = wkapp_window(fewidth, feheight, WF_RESIZABLE, "NetSurf");
+		if (win == 0) {
+			free(b);
+			return NULL;
+		}
+	}
+	if (!surf_init(&b->s, win, fewidth, feheight)) {
+		if (win)
+			wkapp_close(win);
+		free(b);
+		return NULL;
+	}
+	b->pointer = P_ARROW;
+	if (win)
+		open_chrome(b);
+	b->next = bwins;
+	bwins = b;
+	return b;
+}
+
+static void bwin_free(struct bwin *b)
+{
+	struct bwin **p;
+	for (p = &bwins; *p != NULL; p = &(*p)->next)
+		if (*p == b) {
+			*p = b->next;
+			break;
+		}
+	if (b->s.win > 0)
+		wkapp_close(b->s.win);
+	if (b->link != NULL)
+		nsurl_unref(b->link);
+	free(b->status);
+	free(b->tabtext);
+	surf_free(&b->s);
+	free(b);
+}
+
 static struct gui_window *
 gui_window_create(struct browser_window *bw, struct gui_window *existing, gui_window_create_flags flags)
 {
 	struct gui_window *gw;
-	int w = fewidth, h = feheight;
+	struct bwin *b = NULL;
 
+	if ((flags & GW_CREATE_TAB) && existing != NULL && existing->b->ntabs < MAX_TABS)
+		b = existing->b;
+	else if ((b = bwin_new()) == NULL)
+		return NULL;
 	gw = calloc(1, sizeof(struct gui_window));
-	if (gw == NULL)
+	if (gw == NULL) {
+		if (b->ntabs == 0)
+			bwin_free(b);
 		return NULL;
+	}
 	gw->bw = bw;
-	gw->nsfb = framebuffer_initialise("ram", w, h, 32);
-	if (gw->nsfb == NULL) {
-		free(gw);
-		return NULL;
-	}
-	gw->w = w;
-	gw->h = h;
-	if (desktop) {
-		gw->win = wkapp_window(w, h, WF_RESIZABLE, "NetSurf");
-		if (gw->win == 0) {
-			nsfb_free(gw->nsfb);
-			free(gw);
-			return NULL;
-		}
-		open_chrome(gw);
-		lend(gw);
-		wkapp_flush();
-	} else {
-		gw->sized = true;
-	}
-	gw->next = window_list;
-	if (window_list != NULL)
-		window_list->prev = gw;
-	window_list = gw;
-	queue_redraw(gw, 0, 0, w, h);
+	gw->b = b;
+	b->tab[b->ntabs++] = gw;
+	if (b->ntabs == 1 || (flags & GW_CREATE_FOREGROUND))
+		to_front(b, b->ntabs - 1);
+	else
+		sync_tabs(b);
+	if (flags & GW_CREATE_FOCUS_LOCATION && in_front(gw))
+		command(gw, C_OPENLOC);
 	return gw;
 }
 
 static void gui_window_destroy(struct gui_window *gw)
 {
-	if (gw->prev != NULL)
-		gw->prev->next = gw->next;
-	else
-		window_list = gw->next;
-	if (gw->next != NULL)
-		gw->next->prev = gw->prev;
-	if (gw->win > 0) {
-		wkapp_close(gw->win);
-		wkapp_flush();
+	struct bwin *b = gw->b;
+	int k, was = b->front;
+
+	corewin_forget(gw);
+	for (k = 0; k < b->ntabs && b->tab[k] != gw; k++)
+		;
+	if (k < b->ntabs) {
+		memmove(&b->tab[k], &b->tab[k + 1], (b->ntabs - k - 1) * sizeof(b->tab[0]));
+		b->ntabs--;
 	}
-	if (gw->link != NULL)
-		nsurl_unref(gw->link);
+	free(gw->title);
 	free(gw->status);
-	framebuffer_set_surface(NULL);   /* paint() names the surface each time */
-	nsfb_free(gw->nsfb);
 	free(gw);
+	if (b->ntabs == 0) {
+		bwin_free(b);
+		return;
+	}
+	if (k == was) {
+		/* the next takes its place in front, or the last */
+		to_front(b, k < b->ntabs ? k : b->ntabs - 1);
+		return;
+	}
+	if (k < was)
+		b->front = was - 1;
+	sync_tabs(b);
 }
 
 static nserror gui_window_invalidate(struct gui_window *gw, const struct rect *rect)
 {
 	if (rect == NULL)
-		queue_redraw(gw, 0, 0, gw->w, gw->h);
+		queue_redraw(gw, 0, 0, gw->b->s.w, gw->b->s.h);
 	else
 		queue_redraw(gw, rect->x0 - gw->sx, rect->y0 - gw->sy, rect->x1 - gw->sx, rect->y1 - gw->sy);
 	return NSERROR_OK;
@@ -1055,36 +1436,36 @@ static nserror gui_window_set_scroll(struct gui_window *gw, const struct rect *r
 
 static nserror gui_window_get_dimensions(struct gui_window *gw, int *width, int *height)
 {
-	*width = gw->nw != 0 ? gw->nw : gw->w;
-	*height = gw->nw != 0 ? gw->nh : gw->h;
+	*width = view_w(gw);
+	*height = view_h(gw);
 	return NSERROR_OK;
 }
 
 static void gui_window_set_title(struct gui_window *gw, const char *title)
 {
-	char buf[256];
-	if (gw->win <= 0)
-		return;
-	snprintf(buf, sizeof(buf), "%s - NetSurf", title);
-	wkapp_title(gw->win, buf);
+	free(gw->title);
+	gw->title = strdup(title);
+	sync_tabs(gw->b);
 }
 
 static nserror gui_window_set_url(struct gui_window *gw, nsurl *url)
 {
-	if (gw->win > 0) {
-		wkapp_widget(gw->win, W_URL, WW_FIELD, 0, 0, 0, 1, (char *)nsurl_access(url));
-		sync_buttons(gw);
+	if (in_front(gw) && gw->b->s.win > 0) {
+		wkapp_widget(gw->b->s.win, W_URL, WW_FIELD, 0, 0, 0, 1, (char *)nsurl_access(url));
+		sync_buttons(gw->b);
 	}
 	return NSERROR_OK;
 }
 
 static void gui_window_set_status(struct gui_window *gw, const char *text)
 {
-	set_status_text(gw, text);
+	/* a shot (-s) has no status line */
+	c4ix_set_status(gw, text);
 }
 
 static void gui_window_set_pointer(struct gui_window *gw, gui_pointer_shape shape)
 {
+	struct bwin *b = gw->b;
 	int p;
 	switch (shape) {
 	case GUI_POINTER_POINT: p = P_HAND; break;
@@ -1094,10 +1475,10 @@ static void gui_window_set_pointer(struct gui_window *gw, gui_pointer_shape shap
 	case GUI_POINTER_CROSS: p = P_CROSS; break;
 	default: p = P_ARROW; break;
 	}
-	if (gw->win <= 0 || p == gw->pointer)
+	if (b->s.win <= 0 || !in_front(gw) || p == b->pointer)
 		return;
-	gw->pointer = p;
-	wkapp_pointer(gw->win, p);
+	b->pointer = p;
+	wkapp_pointer(b->s.win, p);
 }
 
 static void remove_caret(struct gui_window *gw)
@@ -1123,20 +1504,22 @@ static nserror gui_window_event(struct gui_window *gw, enum gui_window_event eve
 	switch (event) {
 	case GW_EVENT_UPDATE_EXTENT:
 		scroll_by(gw, 0, 0);
-		sync_bars(gw);
+		if (in_front(gw))
+			sync_bars(gw->b);
 		break;
 	case GW_EVENT_REMOVE_CARET:
 		remove_caret(gw);
 		break;
 	case GW_EVENT_START_THROBBER:
 		gw->throbbing = true;
-		sync_throbber(gw);
+		if (in_front(gw))
+			sync_buttons(gw->b);
 		break;
 	case GW_EVENT_STOP_THROBBER:
 		gw->throbbing = false;
 		shot_ready = true;
-		sync_throbber(gw);
-		sync_buttons(gw);
+		if (in_front(gw))
+			sync_buttons(gw->b);
 		break;
 	default:
 		break;
@@ -1183,7 +1566,7 @@ static void gui_set_clipboard(const char *buffer, size_t length, nsclipboard_sty
 	free(clip);
 	clip = c;
 	clip_len = length;
-	if (desktop)
+	if (c4ix_desktop)
 		wkapp_copy(clip, (int)length);
 }
 
@@ -1195,7 +1578,11 @@ static struct gui_clipboard_table c4ix_clipboard_table = {
 static void gui_quit(void)
 {
 	/* not framebuffer_finalise(): each window's surface went with it */
+	char *p = c4ix_path("URLs");
 	urldb_save_cookies(nsoption_charp(cookie_jar));
+	if (p != NULL && !shot_file)
+		urldb_save(p);
+	free(p);
 }
 
 static struct gui_misc_table c4ix_misc_table = {
@@ -1207,8 +1594,11 @@ static struct gui_misc_table c4ix_misc_table = {
 
 static nserror set_defaults(struct nsoption_s *defaults)
 {
-	nsoption_setnull_charp(cookie_file, strdup("~/.netsurf/Cookies"));
-	nsoption_setnull_charp(cookie_jar, strdup("~/.netsurf/Cookies"));
+	char *c = c4ix_path("Cookies");
+	if (c == NULL)
+		return NSERROR_NOMEM;
+	nsoption_setnull_charp(cookie_file, strdup(c));
+	nsoption_setnull_charp(cookie_jar, c);
 	if (nsoption_charp(cookie_file) == NULL || nsoption_charp(cookie_jar) == NULL)
 		return NSERROR_BAD_PARAMETER;
 	/* the system colours the framebuffer front end has */
@@ -1290,17 +1680,19 @@ static bool process_cmdline(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-	char *options, *messages;
+	char *options, *messages, *p;
 	nserror ret;
 	struct netsurf_table c4ix_table = {
 		.misc = &c4ix_misc_table,
 		.window = &c4ix_window_table,
 		.clipboard = &c4ix_clipboard_table,
+		.download = NULL,
 		.fetch = NULL,
 		.utf8 = NULL,
 		.bitmap = NULL,
 		.layout = NULL,
 	};
+	c4ix_table.download = c4ix_download_table;
 	c4ix_table.fetch = framebuffer_fetch_table;
 	c4ix_table.utf8 = framebuffer_utf8_table;
 	c4ix_table.bitmap = framebuffer_bitmap_table;
@@ -1333,7 +1725,7 @@ int main(int argc, char **argv)
 	if (shot_file == NULL) {
 		if (!wkapp_open())
 			die("netsurf: no desktop to open a window on (-s FILE draws a page into a picture)");
-		desktop = true;
+		c4ix_desktop = true;
 		wkapp_events(WM_MOVE | WM_BUTTONS | WM_KEYS | WM_WHEEL | WM_CLOSE);
 		/* 800x600 unless asked, but within the screen with the window's
 		 * frame, menu bar, toolbar and status line, and the taskbar */
@@ -1349,17 +1741,37 @@ int main(int argc, char **argv)
 	if (fb_font_init() == false)
 		die("Unable to initialise the font system");
 	urldb_load_cookies(nsoption_charp(cookie_file));
+	/* the global history and the bookmarks: not for a shot */
+	if (shot_file == NULL && (p = c4ix_path("URLs")) != NULL) {
+		urldb_load(p);
+		free(p);
+	}
+	if (shot_file == NULL && (p = c4ix_path("Hotlist")) != NULL) {
+		char *dir = c4ix_path("");
+		if (dir != NULL)
+			c4ix_mkdirs(dir);
+		free(dir);
+		hotlist_init(p, p);
+		free(p);
+	}
 
-	ret = new_window(feurl);
+	ret = create(feurl, NULL, false, true);
 	if (ret != NSERROR_OK)
 		fprintf(stderr, "netsurf: %s\n", messages_get_errorcode(ret));
 	else
 		run();
 	/* windows the core still has */
-	while (window_list != NULL)
-		browser_window_destroy(window_list->bw);
-	if (desktop)
+	corewin_close_all();
+	download_close();
+	while (bwins != NULL && bwins->ntabs > 0)
+		browser_window_destroy(bwins->tab[0]->bw);
+	if (c4ix_desktop)
 		wkapp_flush();
+	if (shot_file == NULL)
+		hotlist_fini();
+	if (save_url != NULL)
+		nsurl_unref(save_url);
+	save_url = NULL;
 
 	netsurf_exit();
 	fb_font_finalise();

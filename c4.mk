@@ -16,7 +16,7 @@
 NS        := ports/netsurf
 NS_UNITS  := $(shell awk '{print $$2}' $(NS)/c4/units.txt)
 NS_HDRS   := $(shell find $(NS)/libs $(NS)/content $(NS)/desktop $(NS)/utils $(NS)/include \
-               $(NS)/frontends/framebuffer $(NS)/c4/gen -name '*.h' -o -name '*.inc') \
+               $(NS)/frontends/framebuffer $(NS)/frontends/c4ix $(NS)/c4/gen -name '*.h' -o -name '*.inc') \
              $(wildcard src/c4ix/libc/include/*.h src/c4ix/libc/include/*/*.h) \
              src/c4ix/include/wkapp.h src/c4ix/include/wkapp.c $(NS)/c4.mk
 NS_LIBS   := libparserutils libwapcaplet libhubbub libcss libdom libnsutils libnsgif libnsbmp \

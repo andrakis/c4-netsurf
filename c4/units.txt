@@ -605,3 +605,6 @@ fb frontends/framebuffer/findfile.c
 fb frontends/framebuffer/font_internal.c
 fb c4/gen/font-ns-sans.c
 c4ix frontends/c4ix/gui.c
+c4ix frontends/c4ix/download.c
+c4ix frontends/c4ix/prefs.c
+c4ix frontends/c4ix/corewin.c
