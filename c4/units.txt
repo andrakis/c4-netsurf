@@ -603,6 +603,7 @@ fb frontends/framebuffer/bitmap.c
 fb frontends/framebuffer/fetch.c
 fb frontends/framebuffer/findfile.c
 fb frontends/framebuffer/font_internal.c
+fb frontends/framebuffer/font_c4.c
 fb c4/gen/font-ns-sans.c
 c4ix frontends/c4ix/gui.c
 c4ix frontends/c4ix/download.c

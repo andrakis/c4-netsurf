@@ -59,8 +59,8 @@ NSF_utf8proc    = $(NS_REL) -I $(NS)/libs/libutf8proc/include/libutf8proc -I $(N
 NSF_nsfb        = $(NS_REL) -I $(NS)/libs/libnsfb/src -I src/c4ix/include
 NSF_nslog       = $(NS_REL) -I $(NS)/libs/libnslog/src -I $(NS)/libs/libnslog/build
 NSF_core        = -I $(NS) -I $(NS)/include -I $(NS)/frontends -I $(NS)/content/handlers $(NS_DEFS)
-NSF_fb          = $(NSF_core) -I $(NS)/frontends/framebuffer
-NSF_c4ix        = $(NSF_core) -I src/c4ix/include
+NSF_fb          = $(NSF_core) -I $(NS)/frontends/framebuffer -D FB_USE_C4FONT
+NSF_c4ix        = $(NSF_core) -I src/c4ix/include -D FB_USE_C4FONT
 # a unit's group by where it is
 NS_DIRS   := libs/libparserutils/:parserutils libs/libwapcaplet/:wapcaplet libs/libhubbub/:hubbub \
              libs/libcss/:css libs/libdom/:dom libs/libnsutils/:nsutils libs/libnsgif/:nsgif \
@@ -79,7 +79,16 @@ define NS_RULE
 endef
 $(foreach d,$(NS_DIRS),$(eval $(call NS_RULE,$(word 1,$(subst :, ,$(d))),$(word 2,$(subst :, ,$(d))))))
 NS_OBJS   := $(NS_UNITS:%.c=.netsurf/32/%.c4o)
-netsurf-objs: $(NS_OBJS)
+netsurf-objs: $(NS_OBJS) .netsurf/fonts/c4ix/sans.c4f
+# the faces NetSurf draws text in (frontends/framebuffer/font_c4.c): c4's
+# mkfont.py writes them from the system's Liberation fonts, as it writes
+# c4pc's (C4PC_FONTDIR), for /usr/share/fonts/c4ix (c4-images.sh)
+NS_FACES := sans=LiberationSans-Regular sans-bold=LiberationSans-Bold sans-italic=LiberationSans-Italic \
+            sans-bolditalic=LiberationSans-BoldItalic serif=LiberationSerif-Regular serif-bold=LiberationSerif-Bold \
+            serif-italic=LiberationSerif-Italic serif-bolditalic=LiberationSerif-BoldItalic mono=LiberationMono-Regular \
+            mono-bold=LiberationMono-Bold mono-italic=LiberationMono-Italic mono-bolditalic=LiberationMono-BoldItalic
+.netsurf/fonts/c4ix/sans.c4f: src/c4pc/mkfont.py $(NS)/c4.mk
+	python3 -I src/c4pc/mkfont.py --c4f .netsurf/fonts/c4ix $(foreach f,$(NS_FACES),$(word 1,$(subst =, ,$(f)))=$(C4PC_FONTDIR)/liberation/$(word 2,$(subst =, ,$(f))).ttf)
 PORT_OBJS += netsurf-objs
 PHONY += netsurf-objs
 
@@ -102,8 +111,9 @@ PHONY += netsurf-host
 
 # test-netsurf: c4/tests' pages drawn by /bin/netsurf under C4IX (the disk's,
 # which c4-images.sh linked) and by the gcc build, as pictures of the page
-# (-s, with no desktop): the same bytes
-test-netsurf: .netsurf/host/netsurf c4bb-images c4pc-host
+# (-s, with no desktop): the same bytes; and by the same NetSurf on the
+# 64-bit C4IX (compat32)
+test-netsurf: .netsurf/host/netsurf .netsurf/fonts/c4ix/sans.c4f c4bb-images c4pc-host c4pc-host64w .c4pc/disk64.tar
 	bash $(NS)/c4/tests/test-netsurf.sh
 PORT_TESTS += test-netsurf
 PHONY += test-netsurf

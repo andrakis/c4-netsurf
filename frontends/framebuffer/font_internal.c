@@ -184,6 +184,7 @@ static uint8_t * get_codepoint(uint32_t id, bool italic)
 }
 
 
+#ifndef FB_USE_C4FONT
 bool fb_font_init(void)
 {
 	return true;
@@ -193,6 +194,7 @@ bool fb_font_finalise(void)
 {
 	return true;
 }
+#endif
 
 enum fb_font_style
 fb_get_font_style(const plot_font_style_t *fstyle)
@@ -348,6 +350,7 @@ static nserror utf8_from_local(const char *string,
 }
 
 
+#ifndef FB_USE_C4FONT
 /* exported interface documented in framebuffer/freetype_font.h */
 nserror
 fb_font_width(const plot_font_style_t *fstyle,
@@ -479,6 +482,7 @@ static struct gui_layout_table layout_table = {
 };
 
 struct gui_layout_table *framebuffer_layout_table = &layout_table;
+#endif
 
 
 static struct gui_utf8_table utf8_table = {

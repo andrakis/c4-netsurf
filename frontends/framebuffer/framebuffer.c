@@ -461,6 +461,20 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 
 }
 
+#elif defined(FB_USE_C4FONT)
+
+/* Text plotting: the outline faces (font_c4.c) */
+static nserror
+framebuffer_plot_text(const struct redraw_context *ctx,
+		const struct plot_font_style *fstyle,
+		int x,
+		int y,
+		const char *text,
+		size_t length)
+{
+	return fb_c4_plot_text(nsfb, fstyle, x, y, text, length);
+}
+
 #else
 
 /**

@@ -46,11 +46,23 @@ release/3.11.
     `Hotlist` (the bookmarks); with no HOME, `/tmp/.netsurf`. The page is drawn
     there by the framebuffer front end's plotters (`framebuffer.c`, on a
     libnsfb RAM surface whose buffer is that memory), with its bitmaps, its
-    internal font, its scheduler, fetch table and resource paths; not fbtk.
+    scheduler, fetch table and resource paths; not fbtk.
     What NetSurf asks to have redrawn is drawn at the next turn of the loop
     and presented as that rectangle alone, scrolling moves the rows that stay,
     and the loop sleeps until the desktop says something or a job is due.
     With no desktop it says so and stops, unless it has `-s`;
+  - text in outline faces (`frontends/framebuffer/font_c4.c`, with
+    `FB_USE_C4FONT`): Liberation Sans, Serif and Mono, each regular, bold,
+    italic and bold italic, as `.c4f` files c4's `src/c4pc/mkfont.py --c4f`
+    writes from the build host's fonts (`c4.mk`: `.netsurf/fonts/c4ix`), on
+    the disk in `/usr/share/fonts/c4ix` (the package `netsurf-fonts`, which
+    `netsurf` depends on; its README has their licence, the SIL OFL 1.1).
+    Latin to Latin Extended-B, Greek, Cyrillic, punctuation, currency,
+    arrows, mathematical operators, box drawing and shapes; a character they
+    have not got is the internal bitmap font's. Glyphs are filled with 4 x 4
+    samples a pixel as coverage, and kept; every step is integer
+    arithmetic, so that c4lc's NetSurf and gcc's draw a page alike, to the
+    byte;
   - its `-s FILE`: with no desktop, the page drawn in a surface of `-w` x
     `-h` goes to FILE once it has loaded, as a binary PPM, and NetSurf quits.
     c4's test compares those pictures. gcc's build of the front end has this
@@ -71,12 +83,14 @@ release/3.11.
 c4lc compiles each unit with its library's flags (its group, `NSF_*` in
 `c4.mk`) and the switches a framebuffer build has (`NS_DEFS`): no
 JavaScript, PNG, JPEG, WebP or PDF; BMP, GIF, SVG, the public suffix list,
-utf8proc and the internal font (no FreeType); logging compiled in from
+utf8proc, the outline faces above and the internal font (no FreeType); logging compiled in from
 warnings up. On C4IX it fetches with curl (`ports/curl`, which uses
 `ports/zlib`), whose TLS is C4IX's libtls over BearSSL: `c4-images.sh`
 links NetSurf with libcurl, libz and the libtls and BearSSL objects
-build-images.sh makes for fetch. 32-bit only so far: the 64-bit disk has no
-NetSurf.
+build-images.sh makes for fetch. A 32-bit program: on the 64-bit C4IX it runs
+as one (compat32; `pkg` installs `netsurf-32` there, with the 32-bit system's
+libraries in /lib32), and draws there as on the 32-bit (test-netsurf). The
+64-bit disk has no NetSurf of its own.
 
 Its resources are in `/usr/share/netsurf`: the messages, the style sheets,
 and the pages about:welcome (its home page), about:credits and
@@ -90,7 +104,11 @@ GIF, BMP and SVG images) and about:welcome, each drawn by C4IX's
 `/bin/netsurf` with `-s` (no desktop, so the page alone) at 640x480, 32
 bits a pixel, and by gcc's build of the same source on the host
 (`.netsurf/host/netsurf`, without curl, as its pages are files): the two
-pictures must be the same bytes.
+pictures must be the same bytes. `unicode.html` is text beyond Latin-1 in
+the three families, and characters the faces have not got. The same
+NetSurf then draws them on the 64-bit C4IX (c4pc-host64w, compat32): the
+same bytes again. c4's test-c4ix-appwin shows its window on the 64-bit
+desktop.
 
 c4's `make test-desktop-netsurf` (`libjs/tests/test-desktop-netsurf.mjs`)
 runs it on the desktop, in node: its window, menus, field and status line;

@@ -73,7 +73,7 @@ add('core', core)
 # fetch table and resource paths, under the C4IX desktop's front end
 # (frontends/c4ix): not its gui.c, fbtk or fbtk's images
 fb = ['frontends/framebuffer/' + f for f in ('framebuffer.c schedule.c bitmap.c fetch.c findfile.c '
-      'font_internal.c').split()]
+      'font_internal.c font_c4.c').split()]
 fb += ['c4/gen/font-ns-sans.c']
 add('fb', fb)
 add('c4ix', ['frontends/c4ix/' + f for f in 'gui.c download.c prefs.c corewin.c'.split()])

@@ -62,6 +62,9 @@ nserror fb_font_width(const struct plot_font_style *fstyle, const char *string, 
 #include "framebuffer/font_freetype.h"
 #else
 #include "framebuffer/font_internal.h"
+#ifdef FB_USE_C4FONT
+#include "framebuffer/font_c4.h"
+#endif
 #endif
 
 #endif /* NETSURF_FB_FONT_H */
