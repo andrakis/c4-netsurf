@@ -16,20 +16,3 @@ netsurf/:
 	licence.html: c4ix-netsurf-licence.html
 	netsurf.png: c4ix-netsurf-netsurf.png
 	favicon.png: c4ix-netsurf-favicon.png
-# the faces it draws text in (frontends/framebuffer/font_c4.c): Liberation
-# Sans, Serif and Mono, outlines from src/c4pc/mkfont.py; README their licence
-fonts/:
-	c4ix/:
-		sans.c4f: c4ix-netsurf-font-sans.c4f
-		sans-bold.c4f: c4ix-netsurf-font-sans-bold.c4f
-		sans-italic.c4f: c4ix-netsurf-font-sans-italic.c4f
-		sans-bolditalic.c4f: c4ix-netsurf-font-sans-bolditalic.c4f
-		serif.c4f: c4ix-netsurf-font-serif.c4f
-		serif-bold.c4f: c4ix-netsurf-font-serif-bold.c4f
-		serif-italic.c4f: c4ix-netsurf-font-serif-italic.c4f
-		serif-bolditalic.c4f: c4ix-netsurf-font-serif-bolditalic.c4f
-		mono.c4f: c4ix-netsurf-font-mono.c4f
-		mono-bold.c4f: c4ix-netsurf-font-mono-bold.c4f
-		mono-italic.c4f: c4ix-netsurf-font-mono-italic.c4f
-		mono-bolditalic.c4f: c4ix-netsurf-font-mono-bolditalic.c4f
-		README: c4ix-netsurf-font-README

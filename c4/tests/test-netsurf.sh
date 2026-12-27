@@ -6,8 +6,9 @@
 # no desktop (no toolbar, status or scroll bars: frontends/c4ix) and writes
 # it once the page has loaded, and quits. The two pictures of each page must
 # be the same bytes: C4IX says each one's CRC-32 and size (crc32), the host
-# works its own out. Both draw text in the faces c4.mk makes
-# (.netsurf/fonts/c4ix: frontends/framebuffer/font_c4.c), the host's from
+# works its own out. Both draw text in the faces ports/fonts makes
+# (.fonts/c4ix: frontends/framebuffer/font_c4.c), with their font list (the
+# .map files), the host's from
 # its ~/.netsurf, C4IX's from the disk's /usr/share/fonts (or NS_PROG's
 # resources); unicode.html is Greek, Cyrillic, punctuation and symbols, and
 # characters the faces have not got (the internal font's). And
@@ -31,22 +32,22 @@ P=${NS_PAGES:-$NS/c4/tests/pages}
 R=$NS/frontends/framebuffer/res
 RES="Messages default.css adblock.css internal.css quirks.css welcome.html credits.html licence.html netsurf.png favicon.png"
 T=.netsurf/test
-F=.netsurf/fonts/c4ix
-[ -f $F/sans.c4f ] || { echo "test-netsurf: no $F (make .netsurf/fonts/c4ix/sans.c4f)"; exit 1; }
+F=.fonts/c4ix
+[ -f $F/stamp ] || { echo "test-netsurf: no $F (ports/fonts: make fonts-objs)"; exit 1; }
 rm -rf $T; mkdir -p $T/home/.netsurf $T/res
 cp -r $F $T/home/.netsurf/c4ix
 if [ -n "$NS_PROG" ]; then
   # the resources and the faces, side by side in /nstest/res
   for f in $RES; do cp $R/$f $T/res/; done
-  cp $F/*.c4f $T/res/
-  EXTRA="--prog $NS_PROG --res $T/res $RES $(cd $F && ls *.c4f) --" RUN=/nstest/netsurf PRE="export NETSURFRES=/nstest/res/"
+  cp $F/*.c4f $F/*.map $T/res/
+  EXTRA="--prog $NS_PROG --res $T/res $RES $(cd $F && ls *.c4f *.map) --" RUN=/nstest/netsurf PRE="export NETSURFRES=/nstest/res/"
 else
   [ -f $D0/c4ix-netsurf.c4r ] || { echo "test-netsurf: no $D0/c4ix-netsurf.c4r (make c4bb-images)"; exit 1; }
   EXTRA= RUN=netsurf PRE=
 fi
 # NetSurf's own options (--NAME=VALUE) come before the front end's
 ARGS="-w 640 -h 480"
-URLS=${NS_URLS:-"file:///nstest/text.html file:///nstest/layout.html file:///nstest/images.html file:///nstest/unicode.html about:welcome"}
+URLS=${NS_URLS:-"file:///nstest/text.html file:///nstest/layout.html file:///nstest/images.html file:///nstest/unicode.html file:///nstest/fontnames.html about:welcome"}
 name() { echo $1 | sed 's|.*/||; s|\.html$||; s|^about:||'; }
 # the host's: the same pages from this tree, its resources from the source
 for u in $URLS; do
@@ -89,8 +90,8 @@ if [ "${NS_64:-1}" != 0 ]; then
   # (made by mkdisk.py, as the 32-bit disk is: a folder the manifest does not
   # name can be opened by path, not stat'd, and NetSurf finds its resources by stat)
   rm -rf $T/disk64
-  [ -n "$NS_PROG" ] || { for f in $RES; do cp $R/$f $T/res/; done; cp $F/*.c4f $T/res/; }
-  python3 -I $NS/c4/tests/mkdisk.py $D64 $T/disk64 --prog ${NS_PROG:-$D0/c4ix-netsurf.c4r} --res $T/res $RES $(cd $F && ls *.c4f) -- \
+  [ -n "$NS_PROG" ] || { for f in $RES; do cp $R/$f $T/res/; done; cp $F/*.c4f $F/*.map $T/res/; }
+  python3 -I $NS/c4/tests/mkdisk.py $D64 $T/disk64 --prog ${NS_PROG:-$D0/c4ix-netsurf.c4r} --res $T/res $RES $(cd $F && ls *.c4f *.map) -- \
     $P/*.html $P/*.gif $P/*.bmp $P/*.svg || exit 1
   mkdir -p $T/disk64/lib32
   for l in $D0/c4ix-*.c4s; do n=$(basename $l); cp $l $T/disk64/lib32/$n; cp $l $T/disk64/lib32/${n#c4ix-}; done

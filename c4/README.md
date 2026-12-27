@@ -52,18 +52,21 @@ release/3.11.
     and the loop sleeps until the desktop says something or a job is due.
     With no desktop it says so and stops, unless it has `-s`;
   - text in outline faces (`frontends/framebuffer/font_c4.c`, with
-    `FB_USE_C4FONT`): Liberation Sans, Serif and Mono, each regular, bold,
-    italic and bold italic, as `.c4f` files c4's `src/c4pc/mkfont.py --c4f`
-    writes from the build host's fonts (`c4.mk`: `.netsurf/fonts/c4ix`), on
-    the disk in `/usr/share/fonts/c4ix` (the package `netsurf-fonts`, which
-    `netsurf` depends on; its README has their licence, the SIL OFL 1.1).
-    Latin to Latin Extended-B, Greek, Cyrillic, punctuation, currency,
-    arrows, mathematical operators, box drawing and shapes; a character they
-    have not got is the internal bitmap font's. The files are C4F2 (named
-    faces, delta-coded points), read and filled by c4's `src/c4pc/c4f.c`,
-    which font_c4.c includes and c4pc's display is to share (plan-fonts):
-    4 x 4 samples a pixel as coverage, every step integer arithmetic, so
-    that c4lc's NetSurf and gcc's draw a page alike, to the byte;
+    `FB_USE_C4FONT`): c4's `ports/fonts` -- Liberation Sans, Serif and Mono,
+    DejaVu Sans, Serif and Sans Mono -- as `.c4f` files in
+    `/usr/share/fonts/c4ix` (the packages `fonts-liberation`, which `netsurf`
+    depends on, and `fonts-dejavu`, which it recommends), with their font
+    list, each family's `NAME.map`: its faces, the names pages use for it
+    (Arial, Times New Roman and Courier New are Liberation's), the generic
+    families it serves. Text takes the page's families in order, by name or
+    alias, else its generic family's list, and of a family the face nearest
+    in slant and weight; a character that face has not got comes from the
+    next family of the list, then from any face that has it, then from the
+    internal bitmap font. A face is read when it is first needed. The files
+    are C4F2, read and filled by c4's `src/c4pc/c4f.c`, which font_c4.c
+    includes and c4pc's display is to share (plan-fonts): 4 x 4 samples a
+    pixel as coverage, every step integer arithmetic, so that c4lc's NetSurf
+    and gcc's draw a page alike, to the byte;
   - its `-s FILE`: with no desktop, the page drawn in a surface of `-w` x
     `-h` goes to FILE once it has loaded, as a binary PPM, and NetSurf quits.
     c4's test compares those pictures. gcc's build of the front end has this
@@ -106,7 +109,8 @@ GIF, BMP and SVG images) and about:welcome, each drawn by C4IX's
 bits a pixel, and by gcc's build of the same source on the host
 (`.netsurf/host/netsurf`, without curl, as its pages are files): the two
 pictures must be the same bytes. `unicode.html` is text beyond Latin-1 in
-the three families, and characters the faces have not got. The same
+the three families, and characters the faces have not got; `fontnames.html`
+families by name, by alias and by generic family. The same
 NetSurf then draws them on the 64-bit C4IX (c4pc-host64w, compat32): the
 same bytes again. c4's test-c4ix-appwin shows its window on the 64-bit
 desktop.
