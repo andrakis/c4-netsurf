@@ -173,7 +173,7 @@ static void send_frame(nsfb_t *nsfb, struct c4ix_priv *p)
     if (!p->dirty || p->waiting)
         return;
     win_fb((char *)nsfb->ptr, nsfb->width, nsfb->height, nsfb->linelen, p->pal);
-    win_flush();
+    win_present();       /* shown at present (op p), which flushes too */
     p->dirty = false;
     p->waiting = true;
 }
